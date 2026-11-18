@@ -30,6 +30,7 @@ Here is a (non-exhaustive) list of the current capabilities of Forte2:
   * Two-component CI for relativistic Hamiltonians
   * Heat-bath configuration interaction (HBCI) with support for excited states and occupation restrictions [7]_
   * Overlaps between one- or two-component CI wavefunctions that differ in orbitals, geometry, or basis set [10]_ [11]_
+  * Spin-adapted density matrix renormalization group (DMRG) through block2, with state averaging and point-group symmetry [17]_. This requires block2, which isn't installed with Forte2 (see :ref:`install-block2`).
   
 * Multi-configuration self-consistent field (MCSCF) methods
   
@@ -76,3 +77,4 @@ References
 .. [14] Pipek, J.; Mezey, P. G. A Fast Intrinsic Localization Procedure Applicable for Ab Initio and Semiempirical Linear Combination of Atomic Orbital Wave Functions. J. Chem. Phys. 1989, 90 (9), 4916-4926. https://doi.org/10.1063/1.456588.
 .. [15] Huang, R.; Li, C.; Evangelista, F. A. Leveraging Small-Scale Quantum Computers with Unitarily Downfolded Hamiltonians. PRX Quantum 2023, 4 (2), 020313. https://doi.org/10.1103/PRXQuantum.4.020313.
 .. [16] Li, S.; Misiewicz, J. P.; Evangelista, F. A. Intruder-Free Cumulant-Truncated Driven Similarity Renormalization Group Second-Order Multireference Perturbation Theory. J. Chem. Phys. 2023, 159 (11), 114106. https://doi.org/10.1063/5.0159403.
+.. [17] Zhai, H.; Larsson, H. R.; Lee, S.; Cui, Z.-H.; Zhu, T.; Sun, C.; Peng, L.; Peng, R.; Liao, K.; Tölle, J.; Yang, J.; Li, S.; Chan, G. K.-L. Block2: A Comprehensive Open Source Framework to Develop and Apply State-of-the-Art DMRG Algorithms in Electronic Structure and Beyond. J. Chem. Phys. 2023, 159 (23), 234801. https://doi.org/10.1063/5.0180424.
