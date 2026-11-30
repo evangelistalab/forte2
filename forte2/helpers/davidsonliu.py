@@ -210,6 +210,8 @@ class DavidsonLiuSolver:
             else:
                 G = self._guesses
 
+            # Check the basis at the precision used to store it in self.b.
+            G = np.asarray(G, dtype=self.dtype)
             self.do_project_out(G)
 
             # orthonormalize via QR

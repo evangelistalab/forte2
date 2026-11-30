@@ -16,6 +16,19 @@ from forte2.helpers import (
 from forte2.helpers.comparisons import approx
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.complex64])
+def test_orthonormalize_columns_single_precision(dtype):
+    rng = np.random.default_rng(4)
+    A = rng.normal(size=(32, 4)).astype(dtype)
+    if np.iscomplexobj(A):
+        A += 1j * rng.normal(size=A.shape)
+    Q = orthonormalize_columns(A)
+    assert Q.dtype == dtype
+    np.testing.assert_allclose(
+        Q.conj().T @ Q, np.eye(4), atol=8 * np.finfo(dtype).eps, rtol=0
+    )
+
+
 @pytest.mark.parametrize("complex_basis", [False, True])
 def test_orthonormalize_columns_repair(monkeypatch, complex_basis):
     rng = np.random.default_rng(127)
