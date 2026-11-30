@@ -8,11 +8,38 @@ from forte2.helpers import (
     invsqrt_matrix,
     eigh_gen,
     canonical_orth,
+    orthonormalize_columns,
     random_unitary,
     real_orthogonal_logm,
     split_unitary,
 )
 from forte2.helpers.comparisons import approx
+
+
+@pytest.mark.parametrize("complex_basis", [False, True])
+def test_orthonormalize_columns_repair(monkeypatch, complex_basis):
+    rng = np.random.default_rng(127)
+    A = rng.normal(size=(20000, 2))
+    if complex_basis:
+        A = A + 1j * rng.normal(size=A.shape)
+    reference, R = np.linalg.qr(A, mode="reduced")
+    faulty = reference.copy()
+    faulty[:, 0] *= 1 + 3e-11
+    faulty[:, 1] += (2e-11j if complex_basis else 2e-11) * faulty[:, 0]
+    # Inject an observed scale of QR error independently of BLAS and platform.
+    monkeypatch.setattr(np.linalg, "qr", lambda a, mode: (faulty, R))
+    Q = orthonormalize_columns(A)
+    np.testing.assert_allclose(Q.conj().T @ Q, np.eye(2), atol=1e-11, rtol=0)
+    np.testing.assert_allclose(reference @ (reference.conj().T @ Q), Q, atol=1e-13)
+
+
+@pytest.mark.parametrize("error", [2e-7, np.nan])
+def test_orthonormalize_columns_rejects_bad_qr(monkeypatch, error):
+    Q = np.eye(2)
+    Q[0, 1] = error
+    monkeypatch.setattr(np.linalg, "qr", lambda a, mode: (Q, np.eye(2)))
+    with pytest.raises(ValueError, match="excessive Gram defect"):
+        orthonormalize_columns(np.eye(2))
 
 
 def test_invsqrt_matrix():

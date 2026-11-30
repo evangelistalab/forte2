@@ -5,6 +5,7 @@ import numpy as np
 from numpy.linalg import eigh, qr, norm
 
 from forte2.helpers import logger
+from forte2.helpers.matrix_functions import orthonormalize_columns
 from forte2.helpers.table import AsciiTable
 from forte2.base_classes.params import DavidsonLiuParams
 
@@ -212,14 +213,14 @@ class DavidsonLiuSolver:
             self.do_project_out(G)
 
             # orthonormalize via QR
-            Q, _ = qr(G, mode="reduced")
+            Q = orthonormalize_columns(G)
             self.b[:, : Q.shape[1]] = Q
             self.basis_size = Q.shape[1]
 
             self.lam_old[:] = 0.0
 
-        # check orthonormality of the initial basis
-        self.orthonormality_check(self.b[:, : self.basis_size])
+        else:
+            self.orthonormality_check(self.b[:, : self.basis_size])
 
         self.iter = 0
         self.converged = False

@@ -2,6 +2,7 @@ from .matrix_functions import (
     print_metric_info,
     invsqrt_matrix,
     canonical_orth,
+    orthonormalize_columns,
     eigh_gen,
     cholesky_wrapper,
     givens_rotation,

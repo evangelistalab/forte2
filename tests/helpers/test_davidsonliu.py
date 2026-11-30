@@ -5,6 +5,31 @@ from forte2.helpers.comparisons import approx
 from forte2.base_classes.params import DavidsonLiuParams
 
 
+def test_initial_qr_repaired_before_sigma(monkeypatch):
+    diagonal = np.arange(1.0, 5.0)
+    guesses = np.eye(4)[:, :2]
+    solver = DavidsonLiuSolver(size=4, nroot=2)
+    solver.add_h_diag(diagonal)
+    solver.add_guesses(guesses)
+    qr = np.linalg.qr
+
+    def perturbed_qr(A, mode):
+        Q, R = qr(A, mode=mode)
+        Q[:, 1] += 3e-11 * Q[:, 0]
+        return Q, R
+
+    def sigma(basis, out):
+        np.testing.assert_allclose(
+            basis.T @ basis, np.eye(basis.shape[1]), atol=1e-11, rtol=0
+        )
+        out[:] = diagonal[:, None] * basis
+
+    monkeypatch.setattr(np.linalg, "qr", perturbed_qr)
+    solver.add_sigma_builder(sigma)
+    energies, _ = solver.solve()
+    np.testing.assert_allclose(energies, diagonal[:2], atol=1e-12, rtol=0)
+
+
 def test_davidson_vs_numpy():
     # 1. Build a small random symmetric matrix H
     np.random.seed(0)
