@@ -34,8 +34,18 @@ def test_localizer_water_rhf():
     assert bonds[1:].max(axis=0) == approx_abs([0.336427, 0.336427], 1e-6)
 
 
-@pytest.mark.parametrize("charges, exponent", [("iao", 4), ("mulliken", 2)])
-def test_localizer_acrylic_acid(charges, exponent):
+@pytest.mark.parametrize(
+    "charges, exponent, objective",
+    [
+        # Obtained with PySCF 2.15
+        ("iao", 4, 10.11995769),
+        ("iao", 2, 13.93384358),
+        # PySCF lo.PM, pop_method="lowdin", restore_ao_character patched to identity
+        ("lowdin", 2, 12.19719292),
+        ("mulliken", 2, 14.10708721),
+    ],
+)
+def test_localizer_acrylic_acid(charges, exponent, objective):
     # geometry from http://www.iboview.org/bin/ibo-ref.20141030.tar.bz2
     xyz = """
     C                 1.9750101       -0.0359056        0.0000000
@@ -53,13 +63,31 @@ def test_localizer_acrylic_acid(charges, exponent):
     loc = Localizer(charges=charges, exponent=exponent)(rhf)
     loc.run()
 
-    C_occ = loc.mos.C[0][:, : rhf.ndocc]
+    n = rhf.ndocc
+    C_occ = loc.mos.C[0][:, :n]
     E = np.einsum("pq,pq->", C_occ @ C_occ.T, rhf.F[0] + system.ints_hcore())
     assert E + system.nuclear_repulsion == approx(rhf.E)
+    # the maximized objective, sum_A sum_i (Q^A_ii)^p
+    assert np.sum(loc.populations[0] ** exponent) == approx(objective)
 
-    # the atoms holding more than 0.15 of each IBO reproduce the Lewis structure
-    centers = [tuple(np.flatnonzero(pop > 0.15)) for pop in loc.populations[0].T]
+    # localizing again should give identity -> fix point found
+    again = Localizer(charges=charges, exponent=exponent)(loc)
+    again.run()
+    assert np.allclose(again.U, np.eye(again.U.shape[0]))
+
+    # a random rotation of the occupied orbitals localizes to the same maximum
+    Q0, _ = np.linalg.qr(np.random.default_rng(7).standard_normal((n, n)))
+    rhf.mos.C[0][:, :n] = rhf.mos.C[0][:, :n] @ Q0
+    rotated = Localizer(charges=charges, exponent=exponent)(rhf)
+    rotated.run()
+    assert np.sum(rotated.populations[0] ** exponent) == approx(objective)
+
+    # the atoms holding more than 0.2 of each orbital reproduce the Lewis structure
+    # loc.populations has shape (nblocks, natoms, nmos)
+    centers = [tuple(np.flatnonzero(p > 0.2)) for p in loc.populations[0].T]
+    # carbons have one core each, oxygens have one core and two lps each
     cores_and_lone_pairs = [(0,), (1,), (2,), (3,), (3,), (3,), (4,), (4,), (4,)]
+    # C=C double bond, C-C single bond, C=O double bond, C-O single bond
     heavy_atom_bonds = [(0, 1), (0, 1), (1, 2), (2, 3), (2, 3), (2, 4)]
     bonds_to_h = [(0, 5), (0, 6), (1, 7), (4, 8)]
     assert sorted(centers) == sorted(
