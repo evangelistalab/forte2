@@ -31,12 +31,6 @@ Here is a (non-exhaustive) list of the current capabilities of Forte2:
   * Heat-bath configuration interaction (HBCI) with support for excited states and occupation restrictions [7]_
   * Overlaps between one- or two-component CI wavefunctions that differ in orbitals, geometry, or basis set [10]_ [11]_
   
-  The Davidson solver orthonormalizes its initial guess vectors with
-  ``forte2.helpers.orthonormalize_columns``. In double precision this helper
-  checks each entry of the Gram matrix against the identity to an absolute
-  tolerance of ``1e-11``. For a roundoff-sized miss it corrects the basis once
-  within its span and verifies the same tolerance before applying the Hamiltonian.
-
 * Multi-configuration self-consistent field (MCSCF) methods
   
   * Support for CAS-SCF and GAS-SCF/ORMAS-SCF, with state-averaging

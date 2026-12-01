@@ -6,66 +6,6 @@ from . import logger
 MACHEPS = 1e-14
 
 
-def orthonormalize_columns(A):
-    r"""Return the Q factor of a reduced QR, checking its column orthogonality.
-
-    Parameters
-    ----------
-    A : array_like, shape (m, n)
-        Real or complex guess vectors, one per column.
-
-    Returns
-    -------
-    Q : ndarray, shape (m, min(m, n))
-        As in NumPy's unpivoted QR, the number of columns is independent of
-        numerical rank. A small loss of orthogonality is corrected in place
-        within the span of Q. The largest absolute Gram defect must be at
-        most 1e-11 (or eight machine epsilons in single precision).
-
-    Raises
-    ------
-    ValueError
-        If the Gram defect is nonfinite, too large for a roundoff correction,
-        or still above tolerance after one correction.
-    """
-    if np.ndim(A) != 2:
-        raise ValueError("Expected a matrix of column vectors.")
-    Q, _ = np.linalg.qr(A, mode="reduced")
-    identity = np.eye(Q.shape[1], dtype=Q.dtype)
-    # Fixed for double precision, with a representable floor for single precision.
-    atol = max(1e-11, 8 * np.finfo(Q.real.dtype).eps)
-    repair_limit = max(1e-8, 10 * atol)
-    block_rows = 16384
-
-    def gram_matrix():
-        # Bound complex conjugation workspace and the length of each dot product.
-        gram = np.zeros_like(identity)
-        for start in range(0, len(Q), block_rows):
-            rows = Q[start : start + block_rows]
-            gram += rows.conj().T @ rows
-        return gram
-
-    gram = gram_matrix()
-    defect = np.max(np.abs(gram - identity), initial=0.0)
-    if defect <= atol:
-        return Q
-    if not np.isfinite(defect) or defect > repair_limit:
-        raise ValueError(f"QR basis has excessive Gram defect: {defect:.3e}.")
-
-    # With Q*Q = L L*, Q L^{-*} is orthonormal. Only solve the small system.
-    L = np.linalg.cholesky(gram)
-    transform = np.linalg.solve(L.conj().T, identity)
-    for start in range(0, len(Q), block_rows):
-        rows = Q[start : start + block_rows]
-        rows[:] = rows @ transform
-    defect = np.max(np.abs(gram_matrix() - identity), initial=0.0)
-    if not defect <= atol:
-        raise ValueError(
-            f"QR basis Gram defect after reorthogonalization: {defect:.3e}."
-        )
-    return Q
-
-
 def _eigh_metric_kernel(S, rtol=1e-7):
     info = {}
     sevals, sevecs = np.linalg.eigh(S)

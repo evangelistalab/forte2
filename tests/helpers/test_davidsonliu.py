@@ -5,29 +5,38 @@ from forte2.helpers.comparisons import approx
 from forte2.base_classes.params import DavidsonLiuParams
 
 
-def test_initial_qr_repaired_before_sigma(monkeypatch):
-    diagonal = np.arange(1.0, 5.0)
-    guesses = np.eye(4)[:, :2]
-    solver = DavidsonLiuSolver(size=4, nroot=2)
+def test_initial_basis_orthonormal_for_tall_guesses():
+    # Two large entries over a long tail of equal small ones bias a single
+    # BLAS accumulation by about 4e-12 at this length.
+    size = 1_000_000
+    guesses = np.full((size, 3), 1e-7)
+    guesses[:2, 0] = [0.8, 0.6]
+    guesses[:2, 1] = [-0.6, 0.8]
+    # A dependent guess is discarded and replaced with a random vector.
+    guesses[:, 2] = guesses[:, 0]
+    diagonal = np.arange(size, dtype=float)
+    params = DavidsonLiuParams(maxiter=1, basis_per_root=2, collapse_per_root=1)
+    solver = DavidsonLiuSolver(size=size, nroot=3, davidson_liu_params=params)
     solver.add_h_diag(diagonal)
     solver.add_guesses(guesses)
-    qr = np.linalg.qr
-
-    def perturbed_qr(A, mode):
-        Q, R = qr(A, mode=mode)
-        Q[:, 1] += 3e-11 * Q[:, 0]
-        return Q, R
+    initial_bases = []
 
     def sigma(basis, out):
-        np.testing.assert_allclose(
-            basis.T @ basis, np.eye(basis.shape[1]), atol=1e-11, rtol=0
-        )
+        initial_bases.append(basis.copy())
         out[:] = diagonal[:, None] * basis
 
-    monkeypatch.setattr(np.linalg, "qr", perturbed_qr)
     solver.add_sigma_builder(sigma)
-    energies, _ = solver.solve()
-    np.testing.assert_allclose(energies, diagonal[:2], atol=1e-12, rtol=0)
+    solver.solve()
+
+    def overlap(A, B):
+        # Pairwise summation gives reference overlaps independent of BLAS.
+        return np.array([[np.sum(a * b) for b in B.T] for a in A.T])
+
+    basis = initial_bases[0]
+    assert basis.shape[1] == 3
+    np.testing.assert_allclose(overlap(basis, basis), np.eye(3), atol=1e-12, rtol=0)
+    projected = basis[:, :2] @ overlap(basis[:, :2], guesses[:, :2])
+    np.testing.assert_allclose(projected, guesses[:, :2], atol=1e-12, rtol=0)
 
 
 def test_davidson_vs_numpy():
