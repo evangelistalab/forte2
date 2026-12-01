@@ -158,9 +158,10 @@ void renormalize_3index(nb::ndarray<nb::numpy, T, nb::ndim<3>, nb::c_contig>& v,
     const size_t nr = er.shape(0);
     const size_t ns = es.shape(0);
 
-    assert(nq == v.shape(0) && nq == t.shape(0));
-    assert(nr == v.shape(1) && nr == t.shape(1));
-    assert(ns == v.shape(2) && ns == t.shape(2));
+    if (nq != v.shape(0) || nq != t.shape(0) || nr != v.shape(1) ||
+        nr != t.shape(1) || ns != v.shape(2) || ns != t.shape(2)) {
+        throw nb::value_error("v and t dimensions must match the orbital-energy vectors");
+    }
 
     T* v_p = v.data();
     T* t_p = t.data();
