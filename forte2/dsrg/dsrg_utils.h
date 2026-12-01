@@ -158,26 +158,28 @@ void renormalize_3index(nb::ndarray<nb::numpy, T, nb::ndim<3>, nb::c_contig>& v,
     const size_t nr = er.shape(0);
     const size_t ns = es.shape(0);
 
-    if (nq != v.shape(0) || nq != t.shape(0) || nr != v.shape(1) ||
-        nr != t.shape(1) || ns != v.shape(2) || ns != t.shape(2)) {
+    if (nq != v.shape(0) || nq != t.shape(0) || nr != v.shape(1) || nr != t.shape(1) ||
+        ns != v.shape(2) || ns != t.shape(2)) {
         throw nb::value_error("v and t dimensions must match the orbital-energy vectors");
     }
 
-    T* v_p = v.data();
-    T* t_p = t.data();
-    const double* eq_p = eq.data();
-    const double* er_p = er.data();
-    const double* es_p = es.data();
     parallel_for_chunked(nq * nr, [&](size_t begin, size_t end) {
+        T* const v_p = v.data();
+        T* const t_p = t.data();
+        const double* const eq_p = eq.data();
+        const double* const er_p = er.data();
+        const double* const es_p = es.data();
+        const size_t n_r = nr, n_s = ns;
+        const double s_flow = flow_param, e_p = ep;
         for (size_t qr = begin; qr < end; qr++) {
-            const double d_qr = ep + eq_p[qr / nr] - er_p[qr % nr];
-            T* v_row = v_p + qr * ns;
-            T* t_row = t_p + qr * ns;
-            for (size_t s = 0; s < ns; s++) {
+            const double d_qr = e_p + eq_p[qr / n_r] - er_p[qr % n_r];
+            T* v_row = v_p + qr * n_s;
+            T* t_row = t_p + qr * n_s;
+            for (size_t s = 0; s < n_s; s++) {
                 const double denom = d_qr - es_p[s];
-                const double exp_term = std::exp(-flow_param * denom * denom);
+                const double exp_term = std::exp(-s_flow * denom * denom);
                 v_row[s] *= 1 + exp_term;
-                t_row[s] *= regularized_denominator(denom, flow_param, exp_term);
+                t_row[s] *= regularized_denominator(denom, s_flow, exp_term);
             }
         }
     });
