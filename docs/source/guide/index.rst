@@ -5,7 +5,10 @@ User guide
 
     basics
     capabilities
+    relativistic
+    symmetry
     integrals
     mp2
+    determinants
     rdms
     gradients

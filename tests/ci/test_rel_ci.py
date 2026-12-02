@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from forte2 import CI, GHF, MOSpace, RHF, RelCISolver, SpinorUpcaster, System, X2CParams
+from forte2.base_classes import CIParams, DavidsonLiuParams
 from forte2.helpers.comparisons import approx
 from forte2 import CI
 
@@ -210,29 +211,32 @@ def test_rel_ci_hf_transition_dipole_ghf():
         unit="bohr",
         x2c=X2CParams(x2c_type="so", x2c_model="1e"),
     )
-    scf = GHF(charge=0)(system)
-    ci = CI(
-        RelCISolver(
-            nel=10, nroots=5, core_orbitals=2, active_orbitals=12, do_test_rdms=True
-        ),
-        do_transition_dipole=True,
-    )(scf)
+    scf = GHF(charge=0, e_tol=1e-12, d_tol=1e-10)(system)
+    ci_solver = RelCISolver(
+        nel=10,
+        nroots=5,
+        core_orbitals=2,
+        active_orbitals=12,
+        do_test_rdms=True,
+        davidson_liu_params=DavidsonLiuParams(r_tol=1e-9),
+    )
+    ci = CI(ci_solver, do_transition_dipole=True)(scf)
     ci.run()
-    assert ci.E_ci[0] == approx(-100.10065023157668)
-    assert ci.E_ci[1] == approx(-99.7875319545)
-    assert ci.E_ci[3] == approx(-99.7866432345)
+    assert ci.E_ci[0] == approx(-100.100650231627)
+    assert ci.E_ci[1] == approx(-99.787531954923)
+    assert ci.E_ci[3] == approx(-99.786643234939)
 
     assert np.abs(ci.ci_solver.transition_dipoles[(0, 0)]) == pytest.approx(
-        [0.0, 0.0, 7.54972929e-01], abs=1e-4
+        [0.0, 0.0, 0.754974191437], abs=1e-6
     )
     assert np.abs(ci.ci_solver.transition_dipoles[(1, 1)]) == pytest.approx(
-        [0.0, 0.0, 7.21280467e-01], abs=1e-4
+        [0.0, 0.0, 0.721279294502], abs=1e-6
     )
     assert np.abs(ci.ci_solver.transition_dipoles[(3, 3)]) == pytest.approx(
-        [0.0, 0.0, 7.21064890e-01], abs=1e-4
+        [0.0, 0.0, 0.721063421489], abs=1e-6
     )
     assert np.abs(ci.ci_solver.oscillator_strengths[(0, 3)]) == pytest.approx(
-        1.711178808962322e-05, abs=1e-4
+        1.712074876720e-05, abs=1e-6
     )
 
 
@@ -282,3 +286,35 @@ def test_rel_ci_final_orbitals(final_orbitals):
     )(scf)
     ci.run()
     assert ci.E_ci[0] == approx(eref)
+
+
+def test_rel_ci_24_spinors_matches_exact():
+    """HZ and the RDMs match exact diagonalization when spinor pair indices exceed 255."""
+    system = System(
+        xyz="H 0.0 0.0 0.0\nH 0.0 0.0 1.4",
+        basis_set="cc-pVTZ",
+        auxiliary_basis_set="cc-pVTZ-JKFIT",
+        unit="bohr",
+    )
+    scf = GHF(charge=0, e_tol=1e-12)(system)
+
+    solvers = {}
+    for algorithm in ("exact", "hz"):
+        ci = CI(
+            RelCISolver(
+                nel=2, active_orbitals=24, ci_params=CIParams(ci_algorithm=algorithm)
+            )
+        )(scf)
+        ci.run()
+        assert ci.E_ci[0] == approx(-1.165336729106)
+        solvers[algorithm] = ci.ci_solver.sub_solvers[0]
+
+    solver = solvers["exact"]
+    rdm1 = solver.make_rdm(0, order=1, spin_type="so")
+    rdm2 = solver.make_rdm(0, order=2, spin_type="so")
+    rdm_energy = (
+        solver.ints.E
+        + np.einsum("ij,ij", rdm1, solver.ints.H)
+        + 0.5 * np.einsum("ijkl,ijkl", rdm2, solver.ints.V)
+    )
+    assert rdm_energy.real == approx(-1.165336729106)
