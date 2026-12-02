@@ -31,7 +31,7 @@ if (USE_LIBCINT)
   FetchContent_Declare(
     libcint
     GIT_REPOSITORY https://github.com/sunqm/libcint.git
-    GIT_TAG v6.1.3    # "master", or specific commit/tag, e.g. v6.1.3
+    GIT_TAG v6.2.1    # "master", or specific commit/tag, e.g. v6.1.3
   )
 
   FetchContent_Populate(libcint)     # produces ${libcint_SOURCE_DIR} and ${libcint_BINARY_DIR}
@@ -69,9 +69,40 @@ endif()
 # Import nanobind through CMake's find_package mechanism
 find_package(nanobind CONFIG REQUIRED)
 
-# Find BLAS and LAPACK
+# In a conda env, link the generic libblas, libcblas and liblapack, so the implementation
+# can be switched at install time. Pass -DBLA_VENDOR=<vendor> to link a specific
+# implementation instead.
+if(NOT DEFINED BLA_VENDOR)
+  # Under conda-build, CONDA_PREFIX is the build env; the libraries to link are in the
+  # host env, PREFIX.
+  if(DEFINED ENV{CONDA_BUILD} AND DEFINED ENV{PREFIX})
+    set(_conda_env "$ENV{PREFIX}")
+  elseif(DEFINED ENV{CONDA_PREFIX})
+    set(_conda_env "$ENV{CONDA_PREFIX}")
+  endif()
+endif()
+if(DEFINED _conda_env)
+  set(BLA_VENDOR Generic)
+  set(BLAS_ROOT "${_conda_env}")
+  set(LAPACK_ROOT "${_conda_env}")
+endif()
 find_package(BLAS REQUIRED)
 find_package(LAPACK REQUIRED)
+
+# helpers/blas.h calls cblas_zdotc_sub. FindBLAS does not look for CBLAS. The vendor
+# libraries it finds outside conda (OpenBLAS, MKL, Accelerate) contain CBLAS, but the
+# generic conda libblas does not when it is the netlib variant, which is what
+# conda-forge builds against. So in a conda env, link libcblas explicitly.
+set(CBLAS_LIBRARIES "")
+if(DEFINED _conda_env)
+  find_library(CBLAS_LIBRARY NAMES cblas PATHS "${_conda_env}/lib" NO_DEFAULT_PATH)
+  if(NOT CBLAS_LIBRARY)
+    message(FATAL_ERROR "libcblas was not found in ${_conda_env}/lib. Install it with: conda install libcblas")
+  endif()
+  set(CBLAS_LIBRARIES "${CBLAS_LIBRARY}")
+endif()
+message(STATUS "${Cyan}Found BLAS${ColourReset}: ${BLAS_LIBRARIES} ${CBLAS_LIBRARIES}")
+message(STATUS "${Cyan}Found LAPACK${ColourReset}: ${LAPACK_LIBRARIES}")
 
 # We are now ready to compile the actual extension module
 nanobind_add_module(
@@ -156,7 +187,7 @@ nanobind_add_module(
 
 target_link_libraries(lib PRIVATE Libint2::int2)
 target_link_libraries(lib PRIVATE Eigen3::Eigen)
-target_link_libraries(lib PRIVATE ${BLAS_LIBRARIES} ${LAPACK_LIBRARIES})
+target_link_libraries(lib PRIVATE ${BLAS_LIBRARIES} ${CBLAS_LIBRARIES} ${LAPACK_LIBRARIES})
 
 # Conditionally link libcint and expose macro to C++
 if (USE_LIBCINT)

@@ -233,6 +233,9 @@ def block_eigh(A, block_idx, atol=1e-8, rtol=1e-8, sort=False):
         Smaller couplings are treated as zero.
     """
     block_idx = np.asarray(block_idx)
+    if len(set(block_idx)) == 1:
+        return *(np.linalg.eigh(A)), block_idx
+
     coupling = np.abs(A[block_idx[:, None] != block_idx[None, :]]).max(initial=0.0)
     tol = atol + rtol * np.abs(A).max(initial=0.0)
     if coupling > tol:
@@ -321,7 +324,39 @@ def cholesky_wrapper(M, tol):
     return B
 
 
-def block_diag_2x2(M, complex=True):
+def cholesky_pd(A):
+    """
+    Lower Cholesky factor of a positive definite matrix.
+
+    Parameters
+    ----------
+    A : NDArray
+        The Hermitian matrix to decompose.
+
+    Returns
+    -------
+    NDArray
+        The lower triangular factor L, with A = L L^H.
+
+    Raises
+    ------
+    scipy.linalg.LinAlgError
+        If A is not positive definite to working precision.
+    """
+    L = sp.linalg.cholesky(A, lower=True)
+    # Rounding perturbs each pivot by up to about n * eps * A[i, i]. A linearly
+    # dependent column leaves a pivot within that bound, of either sign, so the
+    # factorization can succeed on a singular matrix.
+    pivots = np.diag(L).real ** 2
+    bound = A.shape[0] * np.finfo(A.dtype).eps * np.diag(A).real
+    if np.any(pivots <= bound):
+        raise sp.linalg.LinAlgError(
+            "The matrix is not positive definite to working precision."
+        )
+    return L
+
+
+def block_diag_2x2(M, force_complex=True):
     """
     Return a block-diagonal matrix with two copies of `M` on the diagonal.
     Note this is **not** a function to block-diagonalize a matrix.
@@ -330,7 +365,7 @@ def block_diag_2x2(M, complex=True):
     ----------
     M : NDArray
         The matrix to convert, shape (n, n).
-    complex : bool, optional, default=True
+    force_complex : bool, optional, default=True
         If True, the output will be explicitly converted to complex type.
 
     Returns
@@ -339,7 +374,7 @@ def block_diag_2x2(M, complex=True):
         The block-diagonal matrix, shape (2n, 2n).
     """
     A = sp.linalg.block_diag(M, M)
-    if complex:
+    if force_complex and not np.iscomplexobj(A):
         return A.astype(np.complex128)
     else:
         return A
@@ -567,6 +602,7 @@ def compute_Am1y(A, y, ortho_rtol=None):
         The relative tolerance for orthogonalizing A.
         If supplied, a truncated eigendecomposition of A is used to compute the action of A^{-1},
         otherwise, a complete Cholesky decomposition is used.
+
     Returns
     -------
     NDArray
@@ -574,7 +610,7 @@ def compute_Am1y(A, y, ortho_rtol=None):
     """
     if ortho_rtol is None:
         try:
-            L = sp.linalg.cholesky(A, lower=True)
+            L = cholesky_pd(A)
         except sp.linalg.LinAlgError as exc:
             raise ValueError(
                 "Input matrix A is not positive definite.\n"

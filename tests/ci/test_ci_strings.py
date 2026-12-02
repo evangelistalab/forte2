@@ -1,3 +1,9 @@
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+
 import pytest
 from forte2 import MOSpace, State
 from forte2.lib.ci_helpers import CIStrings
@@ -17,6 +23,16 @@ def test_ci_strings_input():
     # wrong type (list instead of list[list]) for orbital_symmetry
     with pytest.raises(TypeError):
         ci_strings = CIStrings(1, 1, 0, [0], [], [])
+
+
+def test_ci_strings_empty_active_space():
+    ci_strings = CIStrings(0, 0, 0, [[]], [], [])
+
+    assert ci_strings.ngas_spaces == 1
+    assert ci_strings.gas_alpha_occupations == [[0] * 6]
+    assert ci_strings.gas_beta_occupations == [[0] * 6]
+    assert ci_strings.gas_occupations == [(0, 0)]
+    assert ci_strings.ndet == 1
 
 
 def test_ci_strings_singlet():

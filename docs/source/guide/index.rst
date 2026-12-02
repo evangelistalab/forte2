@@ -5,6 +5,9 @@ User guide
 
     basics
     capabilities
+    relativistic
+    symmetry
     integrals
+    determinants
     rdms
     gradients

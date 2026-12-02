@@ -1,4 +1,4 @@
-__version__ = "2026.10.1"
+__version__ = "2026.12.1"
 __author__ = "Forte2 Developers"
 
 from .helpers.echo_script import echo_invoking_script
@@ -19,7 +19,7 @@ from .integrals import integrals
 from .base_classes import X2CParams
 from .system import System, ModelSystem, HubbardModel
 from .state import State, RelState, MOSpace
-from .scf import RHF, ROHF, UHF, CUHF, GHF
+from .scf import RHF, ROHF, UHF, GHF
 from .ci import CI, CISolver, RelCISolver
 from .sci import SelectedCISolver, RelSelectedCISolver
 from .x2c import x2c
@@ -36,7 +36,7 @@ from .optimize import GeometryOptimizer
 from .gradients import FDGradient
 from .props import get_1e_property, mulliken_population
 from .helpers import logger, set_verbosity_level, comparisons
-from .dsrg import DSRG_MRPT2, RelDSRG_MRPT2
+from .dsrg import DSRG_MRPT2, DSRG_MRPT3, RelDSRG_MRPT2
 from .mp import RMP2, ROMP2, UMP2
 
 from .mods_manager import load_mods, enable_mod

@@ -5,6 +5,40 @@ from forte2.helpers.comparisons import approx
 from forte2.base_classes.params import DavidsonLiuParams
 
 
+def test_initial_basis_orthonormal_for_tall_guesses():
+    # Two large entries over a long tail of equal small ones bias a single
+    # BLAS accumulation by about 4e-12 at this length.
+    size = 1_000_000
+    guesses = np.full((size, 3), 1e-7)
+    guesses[:2, 0] = [0.8, 0.6]
+    guesses[:2, 1] = [-0.6, 0.8]
+    # A dependent guess is discarded and replaced with a random vector.
+    guesses[:, 2] = guesses[:, 0]
+    diagonal = np.arange(size, dtype=float)
+    params = DavidsonLiuParams(maxiter=1, basis_per_root=2, collapse_per_root=1)
+    solver = DavidsonLiuSolver(size=size, nroot=3, davidson_liu_params=params)
+    solver.add_h_diag(diagonal)
+    solver.add_guesses(guesses)
+    initial_bases = []
+
+    def sigma(basis, out):
+        initial_bases.append(basis.copy())
+        out[:] = diagonal[:, None] * basis
+
+    solver.add_sigma_builder(sigma)
+    solver.solve()
+
+    def overlap(A, B):
+        # Pairwise summation gives reference overlaps independent of BLAS.
+        return np.array([[np.sum(a * b) for b in B.T] for a in A.T])
+
+    basis = initial_bases[0]
+    assert basis.shape[1] == 3
+    np.testing.assert_allclose(overlap(basis, basis), np.eye(3), atol=1e-12, rtol=0)
+    projected = basis[:, :2] @ overlap(basis[:, :2], guesses[:, :2])
+    np.testing.assert_allclose(projected, guesses[:, :2], atol=1e-12, rtol=0)
+
+
 def test_davidson_vs_numpy():
     # 1. Build a small random symmetric matrix H
     np.random.seed(0)
@@ -21,7 +55,9 @@ def test_davidson_vs_numpy():
     solver = DavidsonLiuSolver(
         size=size,
         nroot=nroot,
-        davidson_liu_params=DavidsonLiuParams(collapse_per_root=3, basis_per_root=6),
+        davidson_liu_params=DavidsonLiuParams(
+            collapse_per_root=3, basis_per_root=6, r_tol=1e-10
+        ),
     )
     solver.add_h_diag(np.diag(H))
     solver.add_sigma_builder(sigma_builder)
@@ -29,6 +65,7 @@ def test_davidson_vs_numpy():
 
     # 4. Run Davidson
     evals, evecs = solver.solve()
+    assert solver.converged
 
     # 5. Reference solution via NumPy
     ref_vals, ref_vecs = np.linalg.eigh(H)
@@ -62,7 +99,9 @@ def test_davidson_vs_numpy_complex():
     solver = DavidsonLiuSolver(
         size=size,
         nroot=nroot,
-        davidson_liu_params=DavidsonLiuParams(collapse_per_root=3, basis_per_root=6),
+        davidson_liu_params=DavidsonLiuParams(
+            collapse_per_root=3, basis_per_root=6, r_tol=1e-10
+        ),
         dtype=np.complex128,
     )
     solver.add_h_diag(np.diag(H))
@@ -71,6 +110,7 @@ def test_davidson_vs_numpy_complex():
 
     # 4. Run Davidson
     evals, evecs = solver.solve()
+    assert solver.converged
 
     # 5. Reference solution via NumPy
     ref_vals, ref_vecs = np.linalg.eigh(H)
