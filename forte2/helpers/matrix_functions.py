@@ -3,13 +3,13 @@ import scipy as sp
 
 from . import logger
 
-MACHEPS = 1e-14
-
 
 def _eigh_metric_kernel(S, rtol=1e-7):
     info = {}
     sevals, sevecs = np.linalg.eigh(S)
-    if np.any(sevals < -MACHEPS):
+    # eigh's rounding error is of order n * eps * max|lambda|
+    tol = len(sevals) * np.finfo(sevals.dtype).eps * np.abs(sevals).max()
+    if np.any(sevals < -tol):
         raise ValueError("The metric matrix must be positive semi-definite.")
     # zero out the eigenvalues that are negative due to numerical noise
     sevals[sevals < 0] = 0.0

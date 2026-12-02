@@ -36,6 +36,20 @@ def test_invsqrt_matrix_singular():
     assert np.allclose(S @ Sm12 @ Sm12 @ S, S)
 
 
+def test_invsqrt_matrix_psd_tolerance():
+    # eigh is exact for a diagonal matrix, so this is independent of the BLAS
+    evals = np.linspace(1.0, 100.0, 50)
+    # below -1e-14, but within eigh's rounding error of 50 * eps * 100
+    evals[0] = -1e-13
+    Sm12, _, info = invsqrt_matrix(np.diag(evals), rtol=1e-10)
+    assert info["n_discarded"] == 1
+    assert np.allclose(Sm12, np.diag(np.r_[0.0, evals[1:] ** -0.5]))
+
+    evals[0] = -1e-6
+    with pytest.raises(ValueError, match="positive semi-definite"):
+        invsqrt_matrix(np.diag(evals), rtol=1e-10)
+
+
 def test_canonical_orth():
     # fix the seed for reproducibility
     generator = np.random.default_rng(42)
