@@ -29,7 +29,8 @@ def test_invsqrt_matrix():
 def test_invsqrt_matrix_singular():
     S = np.ones((50, 50))
     Sm12, *_ = invsqrt_matrix(S, rtol=1e-10)
-    pinv = np.linalg.pinv(S)
+    # S = 50 v v^T with v = ones / sqrt(50), so S^+ = S / 50**2
+    pinv = S / 50**2
     # Sm12**2 should be the pseudo-inverse of S (S^+) in case of singular S
     assert np.allclose(pinv, Sm12 @ Sm12)
     # SS^+S = S (property of pseudo-inverse), but SS^+ is not necessarily identity
