@@ -234,23 +234,21 @@ class DavidsonLiuSolver:
 
         for self.iter in range(self.maxiter):
             t0 = time.perf_counter()
-            # 2. compute new sigma block if needed
+            # 2. compute the sigma vectors and subspace Hamiltonian entries of new basis vectors
             m_new = self.basis_size - self.sigma_size
             if m_new > 0:
                 Bblock = self.b[:, self.sigma_size : self.basis_size]
                 Sblock = self.sigma[:, self.sigma_size : self.basis_size]
                 self._build_sigma(Bblock, Sblock)
-                # self.sigma[:, self.sigma_size : self.basis_size] = Sblock
+                # project out undesirable directions in the sigma vectors, if provided
+                self.do_project_out(Sblock)
+                self._update_subspace_hamiltonian(self.sigma_size, self.basis_size)
                 self.sigma_size = self.basis_size
 
-            # 3. form and diagonalize subspace Hamiltonian
+            # 3. diagonalize the subspace Hamiltonian
             Bblk = self.b[:, : self.basis_size]
             Sblk = self.sigma[:, : self.basis_size]
-            # 3b. project out undesirable directions in the sigma vectors, if provided
-            self.do_project_out(Sblk)
-            Gm = Bblk.T.conj() @ Sblk
-            Gm = 0.5 * (Gm + Gm.T.conj())  # Hermitize
-            lam, alpha = eigh(Gm)
+            lam, alpha = eigh(self.G[: self.basis_size, : self.basis_size])
 
             # sort eigenpair around user-specified shift
             if self.energy_shift is not None:
@@ -362,10 +360,22 @@ class DavidsonLiuSolver:
         self._executed = True
         return lamr, evecs
 
+    def _update_subspace_hamiltonian(self, start, end):
+        """
+        Fill the rows and columns start:end of the subspace Hamiltonian G.
+        """
+        C = self._overlap(self.b[:, :end], self.sigma[:, start:end])
+        self.G[:end, start:end] = C
+        self.G[start:end, :start] = C[:start].T.conj()
+        new = self.G[start:end, start:end]
+        self.G[start:end, start:end] = 0.5 * (new + new.T.conj())
+
     def _collapse(self, alpha):
         """
         collapse both b and sigma down to collapse_size using alpha:
             new_b = b[:, :basis_size] @ alpha[:, :collapse_size]
+        The collapsed vectors are Ritz vectors, so the subspace Hamiltonian
+        becomes the diagonal matrix of their Ritz values.
         """
         k = min(self.collapse_size, self.basis_size)
         Bblk = self.b[:, : self.basis_size]
@@ -379,6 +389,7 @@ class DavidsonLiuSolver:
         # overwrite
         self.b[:, :k] = newB
         self.sigma[:, :k] = newS
+        self.G[:k, :k] = np.diag(self.lam[:k])
         self.basis_size = k
         self.sigma_size = k
         self.orthonormality_check(
