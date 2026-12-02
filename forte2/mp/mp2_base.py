@@ -36,6 +36,8 @@ class MP2Base(Method, ABC):
         MP2 correlation energy.
     E_total : float
         Total energy (E_reference + E_corr).
+    E : float
+        Total energy exposed through the standard method interface.
     executed : bool
         Whether the MP2 calculation has been executed.
 
@@ -60,7 +62,7 @@ class MP2Base(Method, ABC):
     def __post_init__(self):
         self.requires = {"system", "mos", "eps"}
         self.requires_attrs.update({"two_component": False})
-        self.provides = {"system", "mos", "eps"}
+        self.provides = {"system", "mos"}
 
     @abstractmethod
     def __call__(self, parent_method): ...
@@ -91,6 +93,7 @@ class MP2Base(Method, ABC):
         self.t2, self.t2_as, self.E_corr = self._build_t2_all(self.B_iaQ)
 
         self.E_total = self.parent_method.E + self.E_corr
+        self.E = self.E_total
 
         self.executed = True
         self._log_completion(time.monotonic() - t0, self._t2_norm(), mem0)

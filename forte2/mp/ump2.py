@@ -70,6 +70,7 @@ class UMP2(MP2Base):
         (self.t2_a, self.t2_b, self.t2_ab, self.E_corr) = self._build_t2_all(self.B_iaQ)
 
         self.E_total = self.parent_method.E + self.E_corr
+        self.E = self.E_total
 
         self.executed = True
         self._log_completion(time.monotonic() - t0, self._t2_norm(), mem0)

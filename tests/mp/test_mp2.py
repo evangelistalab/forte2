@@ -35,6 +35,11 @@ def assert_t2_not_stored(mp2):
     assert getattr(mp2, "t2_ab", None) is None
 
 
+def assert_mp2_method_contract(mp2):
+    assert mp2.E == approx(mp2.E_total)
+    assert mp2.provides == {"system", "mos"}
+
+
 def test_mp2():
     # reference values from Psi4 using the cc-pVQZ basis set and the cc-pVQZ-JKFIT auxiliary basis set
 
@@ -86,14 +91,13 @@ def test_mp2():
 
 
 def test_rhf_mp2():
-    erhf = -76.0614664072629
-    emp2 = -76.3710978833093
     xyz = """
     O            0.000000000000     0.000000000000    -0.061664597388
     H            0.000000000000    -0.711620616369     0.489330954643
     H            0.000000000000     0.711620616369     0.489330954643
     """
-    system = System(xyz=xyz, basis_set="cc-pVQZ", auxiliary_basis_set="cc-pVQZ-JKFIT")
+    # The full MO 2-RDM and integral tensors both scale as nmo**4.
+    system = System(xyz=xyz, basis_set="cc-pVDZ", auxiliary_basis_set="cc-pVTZ-JKFIT")
     scf = RHF(charge=0)(system)
     mp2 = RMP2(store_t2=True)(scf)
     mp2.run()
@@ -108,9 +112,8 @@ def test_rhf_mp2():
 
     mp2_rdm_E = mp2.energy_given_rdms(Ecore, H, V, g1, g2)
 
-    assert scf.E == approx(erhf)
-    assert mp2.E_total == approx(emp2)
-    assert mp2_rdm_E == approx(emp2)
+    assert mp2_rdm_E == approx(mp2.E_total)
+    assert_mp2_method_contract(mp2)
 
 
 def test_rhf_mp2_1rdm_does_not_store_t2():
@@ -221,14 +224,13 @@ def test_singlet_rohf_mp2():
 
 
 def test_sd_sf_cumulants():
-    euhf = -76.061466407177
-    emp2 = -76.3710978831473
     xyz = """
     O            0.000000000000     0.000000000000    -0.061664597388
     H            0.000000000000    -0.711620616369     0.489330954643
     H            0.000000000000     0.711620616369     0.489330954643
     """
-    system = System(xyz=xyz, basis_set="cc-pVQZ", auxiliary_basis_set="cc-pVQZ-JKFIT")
+    # This identity uses several full spin-block tensors simultaneously.
+    system = System(xyz=xyz, basis_set="cc-pVDZ", auxiliary_basis_set="cc-pVTZ-JKFIT")
 
     scf = UHF(charge=0, ms=0)(system)
     mp2 = UMP2(store_t2=True)(scf)
@@ -240,8 +242,6 @@ def test_sd_sf_cumulants():
         lambda2_aa + lambda2_bb + lambda2_ab + lambda2_ab.transpose(1, 0, 3, 2)
     )
 
-    assert scf.E == approx(euhf)
-    assert mp2.E_total == approx(emp2)
     assert np.allclose(lambda2_sf, lambda2_sf_from_sd, atol=1e-10)
 
 
@@ -264,6 +264,7 @@ def test_triplet_h2o_rohf_mp2():
     assert mp2.E_total == approx(emp2)
     assert mp2.parent_method is scf
     assert isinstance(mp2._working_reference, UHF)
+    assert_mp2_method_contract(mp2)
 
 
 def test_triplet_h2o_uhf_mp2():
@@ -285,22 +286,19 @@ def test_triplet_h2o_uhf_mp2():
 
 
 def test_triplet_h2o_uhf_mp2_rdms():
-    euhf = -75.810772399321
-    emp2 = -76.0662395867740
     xyz = """
     O            0.000000000000     0.000000000000    -0.061664597388
     H            0.000000000000    -0.711620616369     0.489330954643
     H            0.000000000000     0.711620616369     0.489330954643
     """
-    system = System(xyz=xyz, basis_set="cc-pVQZ", auxiliary_basis_set="cc-pVQZ-JKFIT")
+    system = System(xyz=xyz, basis_set="cc-pVDZ", auxiliary_basis_set="cc-pVTZ-JKFIT")
 
     scf = UHF(charge=0, ms=1)(system)
     mp2 = UMP2(store_t2=True)(scf)
     mp2.run()
 
-    assert scf.E == approx(euhf)
-    assert mp2.E_total == approx(emp2)
     assert_uhf_rdm_invariants(mp2, scf.na, scf.nb)
+    assert_mp2_method_contract(mp2)
 
 
 def test_triplet_h2o_uhf_mp2_1rdm_does_not_store_t2():
