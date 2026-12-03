@@ -28,6 +28,16 @@ If your platform is supported, this is the easiest way to use Forte2. Simply run
 conda install -c conda-forge forte2
 ```
 
+By default, this uses OpenBLAS for numerical linear algebra routines.
+Implementations optimized for your hardware are usually faster, and you can request one when you install Forte2:
+
+```bash
+conda install -c conda-forge forte2 "libblas=*=*mkl"            # Intel MKL, Linux x86-64
+conda install -c conda-forge forte2 "libblas=*=*newaccelerate"  # Apple Accelerate, macOS 13.3 or newer
+```
+
+You can also run `conda install "libblas=*=*BLAS_VARIANT"` in an environment that already has Forte2, without reinstalling it.
+
 ### Option 2: Build from source
 
 Use this path if your platform is not covered by conda-forge packages, or if you want to contribute to Forte2.
@@ -37,6 +47,20 @@ git clone git@github.com:evangelistalab/forte2.git
 cd forte2
 conda env create -f environment.yml
 conda activate forte2
+```
+
+By default, the environment uses OpenBLAS for numerical linear algebra routines.
+To switch to another implementation, run the following command:
+
+```bash
+conda install "libblas=*=*BLAS_VARIANT"
+```
+
+Replace `BLAS_VARIANT` with `newaccelerate` for Apple's Accelerate framework (macOS only) or `mkl` for Intel MKL (x86-64 only). These tend to be more optimized for the target architectures and are recommended if available.
+
+Finally, compile and install Forte2:
+
+```bash
 pip install --no-build-isolation -ve .
 ```
 
