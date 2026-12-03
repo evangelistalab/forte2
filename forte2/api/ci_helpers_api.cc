@@ -69,8 +69,9 @@ void export_ci_strings_api(nb::module_& sub_m) {
             },
             "na"_a, "nb"_a, "nirrep"_a, "symmetry"_a, "orbital_symmetry"_a, "gas_min"_a,
             "gas_max"_a,
-            "Initialize CIStrings with the electron counts, number of point-group irreps, state "
-            "symmetry, orbital symmetries, and occupation bounds for each GAS space.")
+            "Initialize the CIStrings with number of alpha and beta electrons, number of irreps, "
+            "state symmetry, orbital symmetries, minimum and maximum number of electrons in each "
+            "GAS space")
         .def_prop_ro("alpha_address", &CIStrings::alpha_address)
         .def_prop_ro("na", &CIStrings::na)
         .def_prop_ro("nb", &CIStrings::nb)

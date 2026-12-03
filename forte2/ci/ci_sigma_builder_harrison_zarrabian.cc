@@ -44,8 +44,13 @@ void CISigmaBuilder::H1_hz(std::span<double> basis, std::span<double> sigma, Spi
                 is_alpha(spin) ? beta_address->strpcls(class_Ib) : alpha_address->strpcls(class_Ia);
 
             if (maxL > 0) {
+                // Grab the spectator class (the one with opposite spin to the one on which we act)
                 const auto spectator = is_alpha(spin) ? class_Ib : class_Ia;
+
+                // Grab the block of the Hamiltonian matrix for this class_K and spectator
                 const auto& block = orbital_rows_->for_intermediate(lists_, class_K, spectator);
+
+                // number of rows in this block, which may be zero
                 const size_t nrows = block.size();
                 if (nrows == 0)
                     continue;
@@ -75,7 +80,7 @@ void CISigmaBuilder::H1_hz(std::span<double> basis, std::span<double> sigma, Spi
                                 : lists_.get_beta_1h_list(class_K, K_start + K, class_Ib);
                         // D(q,[K L]) += <K|a_q|I> C(I,L)
                         for (const auto& [sign_K, q, I] : Klist) {
-                            const size_t row = orbital_rows_->local_row(q);
+                            const auto row = orbital_rows_->local_row(q);
                             add(maxL, sign_K, &tr[I * maxL], 1, &Kblock2[row * dimKL + K * maxL],
                                 1);
                         }
@@ -100,7 +105,7 @@ void CISigmaBuilder::H1_hz(std::span<double> basis, std::span<double> sigma, Spi
                                     ? lists_.get_alpha_1h_list(class_K, K_start + K, class_Ja)
                                     : lists_.get_beta_1h_list(class_K, K_start + K, class_Jb);
                             for (const auto& [sign_K, p, I] : Klist) {
-                                const size_t row = orbital_rows_->local_row(p);
+                                const auto row = orbital_rows_->local_row(p);
                                 add(maxL, sign_K, &Kblock1[row * dimKL + K * maxL], 1,
                                     &TL[I * maxL], 1);
                             }
@@ -166,8 +171,7 @@ void CISigmaBuilder::H2_hz_same_spin(std::span<double> basis, std::span<double> 
                                 ? lists_.get_alpha_2h_list(class_K, K + K_start, class_Ia)
                                 : lists_.get_beta_2h_list(class_K, K + K_start, class_Ib);
                         for (const auto& [sign_K, q, s, I] : Krlist) {
-                            const size_t qs_index =
-                                same_spin_pairs_->local_row(pair_index_gt(q, s));
+                            const auto qs_index = same_spin_pairs_->local_row(pair_index_gt(q, s));
                             add(maxL, sign_K, &tr[I * maxL], 1,
                                 &Kblock2[qs_index * dimKL + K * maxL], 1);
                         }
@@ -189,7 +193,7 @@ void CISigmaBuilder::H2_hz_same_spin(std::span<double> basis, std::span<double> 
                                     ? lists_.get_alpha_2h_list(class_K, K + K_start, class_Ja)
                                     : lists_.get_beta_2h_list(class_K, K + K_start, class_Jb);
                             for (const auto& [sign_K, p, r, I] : Klist) {
-                                const size_t pr_index =
+                                const auto pr_index =
                                     same_spin_pairs_->local_row(pair_index_gt(p, r));
                                 add(maxL, sign_K, &Kblock1[pr_index * dimKL + K * maxL], 1,
                                     &TL[I * maxL], 1);
@@ -264,7 +268,7 @@ void CISigmaBuilder::H2_hz_opposite_spin(std::span<double> basis, std::span<doub
                                     const size_t qnorb = q * norb;
                                     const size_t b_offset = Cr_offset + Ia * maxIb;
                                     for (const auto& [sign_s, s, Ib] : KbL) {
-                                        const size_t qs_index =
+                                        const auto qs_index =
                                             opposite_spin_pairs_.local_row(qnorb + s);
                                         Kblock1[qs_index * Kdim + Kidx] =
                                             sign_q * sign_s * basis[b_offset + Ib];
@@ -308,7 +312,7 @@ void CISigmaBuilder::H2_hz_opposite_spin(std::span<double> basis, std::span<doub
                                     const auto& KbL = Kb_right_list[Kb_block_start + Kb];
                                     const auto Kidx = Ka_col + Kb;
                                     for (const auto& [sign_r, r, Ib] : KbL) {
-                                        const size_t pr_index =
+                                        const auto pr_index =
                                             opposite_spin_pairs_.local_row(pnorb + r);
                                         sigma[s_offset + Ib] +=
                                             sign_p * sign_r * Kblock2[pr_index * Kdim + Kidx];

@@ -9,12 +9,12 @@
 
 namespace forte2 {
 
-/// Index layout for CI matrices whose orbital rows and columns are grouped by irrep.
+/// Index layout for matrices grouped by irrep.
 ///
 /// A row represents one orbital, pair, or triplet, depending on the factory used. Its canonical
 /// index follows the original orbital ordering and the conventions in helpers/indexing.hpp.
-/// The tuple irrep is the XOR of its orbital irreps. Rows of each irrep retain their relative
-/// canonical order, and local_row() maps a canonical index to its row within that irrep.
+/// Rows of each irrep retain their relative canonical order, and local_row() maps a canonical index
+/// to its row within that irrep.
 ///
 /// The layout stores index maps and matrix offsets. Callers supply the integral or RDM values.
 /// A packed matrix concatenates the row-major square blocks in irrep order. For example, with
@@ -24,8 +24,8 @@ class CIOrbitalIrrepBlocks {
   public:
     /// Describe the rows and storage of one irrep block in a packed matrix.
     /// The block's position in blocks_ gives its irrep. An empty block occupies zero elements.
+    /// Canonical orbital-tuple index for each local row. The column mapping is identical.
     struct Block {
-        /// Canonical orbital-tuple index for each local row. The column mapping is identical.
         std::vector<size_t> canonical_rows;
         /// Offset in scalar elements from the start of the packed matrix to this block.
         size_t matrix_offset = 0;
@@ -34,7 +34,7 @@ class CIOrbitalIrrepBlocks {
         size_t size() const { return canonical_rows.size(); }
     };
 
-    /// Single orbitals, indexed by p.
+    /// Single orbital indexing
     static CIOrbitalIrrepBlocks orbitals(const CIStrings& lists) {
         CIOrbitalIrrepBlocks result(lists.nirrep());
         for (const int irrep : lists.string_class()->mo_sym())
@@ -43,35 +43,35 @@ class CIOrbitalIrrepBlocks {
         return result;
     }
 
-    /// Opposite-spin pairs (p,q), with both indices unrestricted.
+    /// Orbital pairs (p,q) with unrestricted indices p and q
     static CIOrbitalIrrepBlocks ordered_pairs(const CIStrings& lists) {
         return make_pairs(lists, [norb = lists.norb()](size_t) { return norb; });
     }
 
-    /// Antisymmetric pairs (p,q) with p > q.
+    /// Antisymmetric orbital pairs (p,q) with p > q.
     static CIOrbitalIrrepBlocks strict_pairs(const CIStrings& lists) {
         return make_pairs(lists, [](size_t p) { return p; });
     }
 
-    /// Knowles-Handy excitation pairs (p,q) with p >= q.
+    /// Knowles-Handy excitation pairs (p,q) with p >= q
     static CIOrbitalIrrepBlocks pairs_with_diagonal(const CIStrings& lists) {
         return make_pairs(lists, [](size_t p) { return p + 1; });
     }
 
-    /// Two alpha indices p > q followed by an unrestricted beta index r.
+    /// Triplet (p,q,r) with p > q and an unrestricted index r
     static CIOrbitalIrrepBlocks aab_triplets(const CIStrings& lists) {
         return make_triplets(
             lists, [](size_t p) { return p; }, [norb = lists.norb()](size_t) { return norb; });
     }
 
-    /// An unrestricted alpha index p followed by two beta indices q > r.
+    /// Triplet (p,q,r) with an unrestricted index p followed by two indices q > r.
     static CIOrbitalIrrepBlocks abb_triplets(const CIStrings& lists) {
         return make_triplets(
             lists, [norb = lists.norb()](size_t) { return norb; }, [](size_t q) { return q; });
     }
 
-    /// Antisymmetric spinor triplets with p > q > r.
-    static CIOrbitalIrrepBlocks spinor_triplets(const CIStrings& lists) {
+    /// Triplet (p,q,r) with p > q > r.
+    static CIOrbitalIrrepBlocks aaa_triplets(const CIStrings& lists) {
         return make_triplets(lists, [](size_t p) { return p; }, [](size_t q) { return q; });
     }
 
@@ -88,10 +88,13 @@ class CIOrbitalIrrepBlocks {
 
     /// Return the row within the irrep block that contains the given canonical index.
     size_t local_row(size_t canonical_index) const { return local_rows_[canonical_index]; }
+
     /// Largest block dimension, used to size buffers that must fit any irrep.
     size_t max_rows() const { return max_rows_; }
+
     /// Total number of scalar elements in the packed square blocks.
     size_t packed_matrix_size() const { return packed_matrix_size_; }
+
     /// Whether all rows fit in a single block in canonical order, including an empty layout.
     bool is_dense() const { return max_rows_ == local_rows_.size(); }
 
