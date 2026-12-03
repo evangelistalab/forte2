@@ -53,6 +53,7 @@ jobs:
       run: conda install -n forte -y -c conda-forge "libblas=*=*${BLAS}"
 
     - name: Compile forte2
+      id: compile
       run: |
         conda activate forte
         export CMAKE_GENERATOR="Unix Makefiles"
@@ -66,7 +67,7 @@ jobs:
         pytest -v
 
     - name: Run the notebook tests
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
       run: |
         conda activate forte
         cd tutorials
