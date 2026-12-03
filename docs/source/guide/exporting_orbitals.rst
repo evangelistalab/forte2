@@ -16,7 +16,7 @@ programs that read Molden files, such as VibeMol, Molden, Jmol, and IboView.
 
     # code that generates the rhf object
     write_molden(rhf, "rhf.molden")
-    
+
 This works for SCF references (RHF, ROHF, UHF), AVAS, and active-space drivers
 and solvers such as ``CI``, ``MCOptimizer``, and ``CISolver``. Each file stores
 the geometry, orbital basis, MO coefficients, and per-orbital symmetry labels,
@@ -41,14 +41,10 @@ basis.
 For unrestricted orbitals, pass ``C=[C_alpha, C_beta]`` and supply one set of
 values per spin for any energies, occupations, or symmetry labels you include.
 Explicit arrays default to zero energies and occupations and symmetry label
-``"A"``. :func:`~forte2.orbitals.molden.molden_string` accepts the same orbital
-inputs and returns the file contents as a string.
+``"A"``.
 
 Molden export supports real spatial orbitals with spherical shells through g.
-By default, shells beyond g raise an error. Use
-``ignore_unsupported_shells=True`` to omit those shells and their MO coefficient
-rows. The resulting orbitals may lose normalization. For the writer's options
-and compatibility notes, see `write_molden` and `molden_string`.
+For two-component orbitals or larger angular momenta, use cube files.
 
 Cube files
 ----------
