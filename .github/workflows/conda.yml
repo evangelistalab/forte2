@@ -1,0 +1,122 @@
+name: conda-nightly
+
+# Nightly check of the forte2 package published on conda-forge.
+# One job per platform, each testing all supported OS versions x all BLAS variants on that platform.
+
+on:
+  schedule:
+    - cron: '30 7 * * *'  # 2:30 am US Eastern (3:30 am during daylight saving time)
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/conda.yml
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash -el {0}
+
+jobs:
+  linux-64:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-24.04, ubuntu-22.04]
+        blas: [openblas, mkl, blis]
+    steps: &steps
+    - name: Setup Conda
+      uses: conda-incubator/setup-miniconda@v3
+      with:
+        miniforge-version: latest
+        activate-environment: forte2
+        auto-activate-base: false
+        show-channel-urls: true
+
+    # The install step asks for exactly this version, so each job tests the latest release.
+    - name: Find the latest forte2 on conda-forge
+      id: latest
+      run: |
+        version=$(conda search -c conda-forge --override-channels forte2 --json \
+          | "$(conda info --base)/bin/python" -c 'import json, sys; from conda.models.version import VersionOrder; print(max({r["version"] for r in json.load(sys.stdin)["forte2"]}, key=VersionOrder))')
+        echo "version=${version}" >> "$GITHUB_OUTPUT"
+        echo "Latest forte2 on conda-forge: ${version}"
+
+    # Python is left to the solver, so this tests the newest Python a fresh install gets.
+    # build.yml covers the Python in environment.yml.
+    - name: Install forte2 ${{ steps.latest.outputs.version }}
+      env:
+        VERSION: ${{ steps.latest.outputs.version }}
+        BLAS: ${{ matrix.blas }}
+      run: |
+        conda install -y -c conda-forge --override-channels \
+          "forte2==${VERSION}" pytest "libblas=*=*${BLAS}"
+        conda list
+
+    - name: Find the release tag
+      id: tag
+      shell: bash
+      env:
+        VERSION: ${{ steps.latest.outputs.version }}
+      run: |
+        for tag in "v${VERSION}" "v${VERSION}-alpha"; do
+          if git ls-remote --exit-code --tags "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${tag}" > /dev/null; then
+            echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+            echo "Testing with ${tag}"
+            exit 0
+          fi
+        done
+        echo "::error::No tag v${VERSION} or v${VERSION}-alpha for forte2 ${VERSION}"
+        exit 1
+
+    - name: Checkout ${{ steps.tag.outputs.tag }}
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ steps.tag.outputs.tag }}
+
+    # The tests import the installed forte2. Keep only the C++ headers, which
+    # tests/helpers/test_parallel.py compiles against.
+    - name: Remove the Python sources from the checkout
+      run: |
+        find forte2 -type f ! -name '*.h' ! -name '*.hpp' -delete
+        python -c 'import os, forte2; print("forte2 from", forte2.__file__); assert forte2.__file__.startswith(os.environ["CONDA_PREFIX"])'
+
+    # python -m puts the repository root on sys.path, which the tests that import from
+    # tests/ (from tests.gradient_test_utils import ...) need.
+    - name: Run the full pytest suite
+      run: python -m pytest -v
+
+  linux-aarch64:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04-arm, ubuntu-24.04-arm, ubuntu-22.04-arm]
+        blas: [openblas, blis, nvpl]
+    steps: *steps
+
+  osx-arm64:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+        # BLIS is off until https://github.com/flame/blis/pull/969 is released.
+        # blas: [openblas, newaccelerate, blis]
+        blas: [openblas, newaccelerate]
+    steps: *steps
+
+  osx-64:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+        blas: [openblas, newaccelerate, mkl, blis]
+    steps: *steps

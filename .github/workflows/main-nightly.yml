@@ -1,0 +1,106 @@
+name: main-nightly
+
+# Nightly build of main from source, with no caches, followed by the full test suite.
+# Same OS x BLAS matrix as conda-nightly.
+
+on:
+  schedule:
+    - cron: '30 8 * * *'  # 3:30 am US Eastern (4:30 am during daylight saving time)
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/main-nightly.yml
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash -el {0}
+
+jobs:
+  linux-64:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-24.04, ubuntu-22.04]
+        blas: [openblas, mkl, blis]
+    steps: &steps
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        submodules: 'true'
+
+    - name: Setup Conda
+      uses: conda-incubator/setup-miniconda@v3
+      with:
+        miniforge-version: latest
+        activate-environment: forte
+        environment-file: environment.yml
+        channels: conda-forge
+        show-channel-urls: true
+        python-version: '3.12'
+        auto-activate-base: false
+        add-pip-as-python-dependency: true
+
+    # numpy, scipy and forte2 all link the generic libblas, so this moves all three.
+    # libcblas and liblapack follow libblas.
+    - name: Switch BLAS to ${{ matrix.blas }}
+      env:
+        BLAS: ${{ matrix.blas }}
+      run: conda install -n forte -y -c conda-forge "libblas=*=*${BLAS}"
+
+    - name: Compile forte2
+      id: compile
+      run: |
+        conda activate forte
+        export CMAKE_GENERATOR="Unix Makefiles"
+        pip install --no-build-isolation -ve .
+        conda list
+
+    - name: Run the full pytest suite
+      run: |
+        conda activate forte
+        cd tests
+        pytest -v
+
+    - name: Run the notebook tests
+      if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+      run: |
+        conda activate forte
+        cd tutorials
+        pytest -v --nbmake *.ipynb
+
+  linux-aarch64:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04-arm, ubuntu-24.04-arm, ubuntu-22.04-arm]
+        blas: [openblas, blis, nvpl]
+    steps: *steps
+
+  osx-arm64:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+        # BLIS is off until https://github.com/flame/blis/pull/969 is released.
+        # blas: [openblas, newaccelerate, blis]
+        blas: [openblas, newaccelerate]
+    steps: *steps
+
+  osx-64:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+        blas: [openblas, newaccelerate, mkl, blis]
+    steps: *steps
