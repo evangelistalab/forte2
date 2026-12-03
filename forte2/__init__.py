@@ -29,6 +29,7 @@ from .orbitals import (
     Cube,
     ASET,
     write_orbital_cubes,
+    write_molden,
     SpinorUpcaster,
 )
 from .mcopt import MCOptimizer
