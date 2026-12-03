@@ -1,4 +1,4 @@
-__version__ = "2026.12.1"
+__version__ = "2026.12.3"
 __author__ = "Forte2 Developers"
 
 from .helpers.echo_script import echo_invoking_script
