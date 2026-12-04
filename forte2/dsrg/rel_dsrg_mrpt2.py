@@ -80,7 +80,6 @@ class RelDSRG_MRPT2(DSRGBase):
         self._C_semican = self.semicanonicalizer.C_semican[:, self.corr].copy()
         self.fock = self.semicanonicalizer.fock_semican[self.corr, self.corr].copy()
         self.eps = self.semicanonicalizer.eps_semican[self.corr].copy()
-        self.delta_actv = self.eps[self.actv][:, None] - self.eps[self.actv][None, :]
         self.Uactv = self.semicanonicalizer.Uactv.copy()
 
         ints = dict()
@@ -254,6 +253,17 @@ class RelDSRG_MRPT2(DSRGBase):
         self.relax_eigvals = self.ci_solver.evals_flat.copy()
         return e_relaxed
 
+    def _actv_fock_commutator(self):
+        """[f, gamma1] over the active orbitals, with f the full active Fock block.
+
+        This keeps the Fock coupling between GAS spaces in the zeroth-order
+        Hamiltonian. It reduces to (eps_x - eps_u) gamma1[x, u] for a CAS. The
+        Fock matrix is indexed transposed relative to gamma1, hence the transpose.
+        """
+        faa = self.fock[self.actv, self.actv].T
+        g1 = self.cumulants["gamma1"]
+        return faa @ g1 - g1 @ faa
+
     def _build_tamps(self):
         t2 = dict()
 
@@ -273,11 +283,7 @@ class RelDSRG_MRPT2(DSRGBase):
         t2_hapa[self.hc, :, self.pv, :] = -t2["caav"].swapaxes(2, 3).copy()
         t2_hapa[self.ha, :, self.pv, :] = -t2["aaav"].swapaxes(2, 3).copy()
         t1_tmp += np.einsum(
-            "xu,iuax,xu->ia",
-            self.delta_actv,
-            t2_hapa,
-            self.cumulants["gamma1"],
-            optimize=True,
+            "iuax,xu->ia", t2_hapa, self._actv_fock_commutator(), optimize=True
         )
         t1 = dict()
         t1["ca"] = t1_tmp[self.hc, self.pa].copy()
@@ -306,11 +312,7 @@ class RelDSRG_MRPT2(DSRGBase):
         f_temp += (
             f_temp * exp_delta_1
             + np.einsum(
-                "xu,iuax,xu->ia",
-                self.delta_actv,
-                t2_hapa,
-                self.cumulants["gamma1"],
-                optimize=True,
+                "iuax,xu->ia", t2_hapa, self._actv_fock_commutator(), optimize=True
             )
             * exp_delta_1
         )
