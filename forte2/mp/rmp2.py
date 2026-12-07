@@ -11,8 +11,7 @@ class RMP2(MP2Base):
     """Density-fitted MP2 for an RHF reference.
 
     Bind the method to an RHF object, call :meth:`run`, and then request
-    optional density matrices with :meth:`make_1rdm`, :meth:`make_2rdm`, or
-    :meth:`make_cumulants`.
+    optional density matrices with :meth:`make_rdm` or :meth:`make_cumulant`.
 
     Returns
     -------
@@ -50,12 +49,12 @@ class RMP2(MP2Base):
 
     def _build_t2_all(self, B, store_t2=None):
         """
-        Build all MP2 amplitudes t_{ij}^{ab} and antisymmetrized t̃_{ij}^{ab}.
+        Compute the MP2 energy and optionally retain the amplitudes t_{ij}^{ab}.
 
         Shapes
         ------
         B: (nocc, nvir, naux)
-        t2, t2_as: (nocc, nocc, nvir, nvir)
+        t2: (nocc, nocc, nvir, nvir), or None
 
         Energy
         ------
@@ -70,8 +69,6 @@ class RMP2(MP2Base):
 
         nocc, nvir = self.nocc, self.nvir
         t2 = np.empty((nocc, nocc, nvir, nvir)) if store_t2 else None
-        # antisym only in (a,b): t̃ = 2t - t^{ba}
-        t2_as = np.empty_like(t2) if store_t2 else None
 
         E_corr = 0.0
         gijab = np.empty((nvir, nvir))
@@ -88,12 +85,11 @@ class RMP2(MP2Base):
                 self._safe_divide(gijab, denom, out=tijab)
                 if store_t2:
                     t2[i, j] = tijab
-                    t2_as[i, j] = 2.0 * tijab - tijab.T
 
                 # energy contribution
                 E_corr += np.sum((2.0 * gijab - gijab.T) * tijab)
 
-        return t2, t2_as, E_corr
+        return t2, E_corr
 
     def _make_mp2_sf_1rdm_intermediates(self, B):
         """
@@ -140,70 +136,34 @@ class RMP2(MP2Base):
         gamma1[nocc:, nocc:] += gamma1vir + gamma1vir.T
         return gamma1
 
-    def _make_mp2_sf_2rdm(self, t2, gamma1, store_debug=False):
-        nocc, nvir = self.nocc, self.nvir
-        nmo = nocc + nvir
+    def _make_mp2_sf_2rdm(self, t2, gamma1):
+        """Build Γ[p,q,r,s] = Σστ ⟨pσ† qτ† sτ rσ⟩ in the MO basis."""
+        nocc = self.nocc
+        nmo = nocc + self.nvir
+        gamma2 = np.zeros((nmo,) * 4, dtype=t2.dtype)
 
-        gamma2 = np.zeros((nmo, nmo, nmo, nmo), dtype=t2.dtype)
+        doubles = 2.0 * (2.0 * t2 - t2.swapaxes(2, 3))
+        gamma2[:nocc, :nocc, nocc:, nocc:] = doubles
+        gamma2[nocc:, nocc:, :nocc, :nocc] = doubles.conj().transpose(2, 3, 0, 1)
 
-        o = np.arange(nocc)
-        v = np.arange(nocc, nmo)
+        # Products of the reference density with the one-body correction.
+        delta = gamma1.copy()
+        delta[np.diag_indices(nocc)] -= 2.0
+        for i in range(nocc):
+            gamma2[i, :, i, :] += 2.0 * delta
+            gamma2[:, i, :, i] += 2.0 * delta
+            gamma2[:, i, i, :] -= delta
+            gamma2[i, :, :, i] -= delta
 
-        # -------------------------
-        # (1) OVOV / VOVO from t2
-        # -------------------------
-        # Build dovov_iajb with shape (i,a,j,b)
-        # dovov = (2*t2[i,j,a,b] - t2[i,j,b,a]) * 2, but rearranged to (i,a,j,b)
-        dovov_iajb = (2.0 * t2.transpose(0, 2, 1, 3) - t2.transpose(0, 3, 1, 2)) * 2.0
-        # Fill gamma2[o, v, o, v]
-        gamma2[np.ix_(o, v, o, v)] = dovov_iajb
-
-        # For real case: gamma2[v,i,v,j] = dovov[a,j,b] with axes (a,b,j)
-        gamma2[np.ix_(v, o, v, o)] = dovov_iajb.transpose(1, 0, 3, 2)
-
-        # -------------------------
-        # (2) Addback from gamma1 + constants
-        # -------------------------
-        gamma1_work = gamma1.copy()
-        gamma1_work[o, o] -= 2.0  # subtract 2 on occupied diagonal only
-        gamma1T = gamma1_work.T
-
-        o = np.arange(nocc)
-
-        gamma2[o, o, :, :] += 2.0 * gamma1T[None, :, :]  # (nocc,nmo,nmo) += (1,nmo,nmo)
-        gamma2[:, :, o, o] += 2.0 * gamma1T[:, :, None]  # (nmo,nmo,nocc) += (nmo,nmo,1)
-        gamma2[:, o, o, :] -= gamma1T[:, None, :]  # (nmo,nocc,nmo) -= (nmo,1,nmo)
-        gamma2[o, :, :, o] -= gamma1_work[None, :, :]  # (nocc,nmo,nmo) -= (1,nmo,nmo)
-
-        # constants:
-        # gamma2[i,i,j,j] += 4
-        gamma2[o[:, None], o[:, None], o[None, :], o[None, :]] += 4.0
-        # gamma2[i,j,j,i] -= 2
-        gamma2[o[:, None], o[None, :], o[None, :], o[:, None]] -= 2.0
-
-        if store_debug:
-            # Store only the small blocks, not full nmo^4 arrays
-            self._dm2_ovov = dovov_iajb.copy()  # (i,a,j,b)
-            # Can also store gamma2_add restricted to OO/OO etc if needed
-
+        # Direct and exchange terms of the reference determinant.
+        i, j = np.ogrid[:nocc, :nocc]
+        gamma2[i, j, i, j] += 4.0
+        gamma2[i, j, j, i] -= 2.0
         return gamma2
 
-    def _make_mp2_sf_2cumulants(self, gamma1, gamma2):
-        """
-        gamma1[q,p] = <p† q>
-        gamma2[p,q,r,s] = < p† r† s q >
-
-        Disconnected/HF-like part:
-        gamma2^(0)[p,q,r,s] = gamma1[q,p]*gamma1[s,r] - 1/2 * gamma1[q,r]*gamma1[s,p]
-        """
-        term1 = np.einsum("qp,sr->pqrs", gamma1, gamma1, optimize=True)
-        term2 = np.einsum("qr,sp->pqrs", gamma1, gamma1, optimize=True)
-        gamma2_0 = term1 - 0.5 * term2
-
-        return gamma2 - gamma2_0
-
-    def make_1rdm(self):
-        return self._make_mp2_sf_1rdm_intermediates(self.B_iaQ)
+    def make_1rdm(self, *, ao_repr=False):
+        gamma1 = self._make_mp2_sf_1rdm_intermediates(self.B_iaQ)
+        return self._transform_1rdm_mo_to_ao(gamma1, self.C[0]) if ao_repr else gamma1
 
     def _get_t2_for_rdms(self):
         if self.t2 is not None:
@@ -212,17 +172,25 @@ class RMP2(MP2Base):
         # Rebuild amplitudes locally without retaining them on the MP2 object.
         return self._build_t2_all(self.B_iaQ, store_t2=True)[0]
 
-    def make_2rdm(self, gamma1=None):
+    def make_2rdm(self, gamma1=None, *, ao_repr=False):
+        """Build the 2-RDM from the optional MO-basis 1-RDM."""
         if gamma1 is None:
             gamma1 = self.make_1rdm()
-        return self._make_mp2_sf_2rdm(self._get_t2_for_rdms(), gamma1)
+        gamma2 = self._make_mp2_sf_2rdm(self._get_t2_for_rdms(), gamma1)
+        return self._transform_2rdm_mo_to_ao(gamma2, self.C[0]) if ao_repr else gamma2
 
-    def make_2cumulant(self, gamma1=None, gamma2=None):
+    def make_2cumulant(self, gamma1=None, gamma2=None, *, ao_repr=False):
+        """Build the 2-cumulant from the optional MO-basis RDMs."""
         if gamma1 is None:
             gamma1 = self.make_1rdm()
         if gamma2 is None:
             gamma2 = self.make_2rdm(gamma1)
-        return self._make_mp2_sf_2cumulants(gamma1, gamma2)
+        cumulant = self._make_mp2_sf_2cumulants(gamma1, gamma2)
+        return self._transform_2rdm_mo_to_ao(cumulant, self.C[0]) if ao_repr else cumulant
+
+    make_1rdm_sf = make_1rdm
+    make_2rdm_sf = make_2rdm
+    make_2cumulant_sf = make_2cumulant
 
     def make_cumulants(self):
         gamma1 = self.make_1rdm()
@@ -231,10 +199,7 @@ class RMP2(MP2Base):
         return gamma1, gamma2, lambda2
 
     def energy_given_rdms(self, Ecore, H, V, gamma1, gamma2):
-        """
-        Computes the MP2 energy from contracting rdms
-        """
-        e1 = np.einsum("pq,qp->", H, gamma1, optimize=True)
-        e2 = 0.5 * np.einsum("pqrs,prqs", V, gamma2, optimize=True)
-
+        """Contract the spin-free RDMs with integrals in the same orbital basis."""
+        e1 = np.einsum("pq,pq->", H, gamma1, optimize=True)
+        e2 = 0.5 * np.einsum("pqrs,pqrs->", V, gamma2, optimize=True)
         return Ecore + e1 + e2

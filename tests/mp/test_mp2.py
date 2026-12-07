@@ -1,6 +1,5 @@
-import time
-
 import numpy as np
+import pytest
 
 from forte2 import System
 from forte2.jkbuilder.mointegrals import RestrictedMOIntegrals
@@ -10,13 +9,13 @@ from forte2.mp import RMP2, ROMP2, UMP2
 
 
 def assert_uhf_rdm_invariants(mp2, na, nb, overlap):
-    gamma1_a, gamma1_b = mp2.make_1rdm_sd()
-    gamma1_ao_a, gamma1_ao_b = mp2.make_1rdm_sd(ao_repr=True)
-    gamma1_sf = mp2.make_1rdm_sf()
-    gamma2_aa, gamma2_ab, gamma2_bb = mp2.make_2rdm_sd(
-        (gamma1_a, gamma1_b), ao_repr=True
+    gamma1_a, gamma1_b = mp2.make_rdm(order=1, spin_type="sd")
+    gamma1_ao_a, gamma1_ao_b = mp2.make_rdm(order=1, spin_type="sd", ao_repr=True)
+    gamma1_sf = mp2.make_rdm(order=1, spin_type="sf")
+    gamma2_aa, gamma2_ab, gamma2_bb = mp2.make_rdm(
+        order=2, spin_type="sd", ao_repr=True
     )
-    gamma2_sf = mp2.make_2rdm_sf((gamma1_a, gamma1_b))
+    gamma2_sf = mp2.make_rdm(order=2, spin_type="sf")
 
     assert np.trace(gamma1_a) == approx(na)
     assert np.trace(gamma1_b) == approx(nb)
@@ -29,7 +28,7 @@ def assert_uhf_rdm_invariants(mp2, na, nb, overlap):
     assert np.max(np.abs(gamma1_sf - gamma1_sf.T)) == approx(0.0)
 
     gamma2_sf_from_sd = (
-        gamma2_aa + gamma2_bb + gamma2_ab + gamma2_ab.transpose(2, 3, 0, 1)
+        gamma2_aa + gamma2_bb + gamma2_ab + gamma2_ab.transpose(1, 0, 3, 2)
     )
     assert np.allclose(gamma2_sf, gamma2_sf_from_sd, atol=1e-10)
     assert np.max(np.abs(gamma2_sf - gamma2_sf.transpose(1, 0, 3, 2))) == approx(0.0)
@@ -38,7 +37,6 @@ def assert_uhf_rdm_invariants(mp2, na, nb, overlap):
 
 def assert_t2_not_stored(mp2):
     assert getattr(mp2, "t2", None) is None
-    assert getattr(mp2, "t2_as", None) is None
     assert getattr(mp2, "t2_a", None) is None
     assert getattr(mp2, "t2_b", None) is None
     assert getattr(mp2, "t2_ab", None) is None
@@ -66,8 +64,6 @@ def test_mp2():
     scf = RHF(charge=0)(system)
     scf.run()
 
-    print(f"RHF energy: {scf.E:.10f} [Eh]")
-
     assert scf.E == approx(energy_scf)
 
     jkbuilder = system.fock_builder
@@ -80,7 +76,6 @@ def test_mp2():
     epsv = scf.eps[0][nocc:]
 
     # Compute the MP2 energy
-    start = time.monotonic()
     Emp2 = scf.E
     for i in range(nocc):
         for j in range(nocc):
@@ -88,15 +83,11 @@ def test_mp2():
                 for b in range(nvir):
                     den = 1.0 / (epso[i] + epso[j] - epsv[a] - epsv[b])
                     Emp2 += V[i, j, a, b] * (2 * V[i, j, a, b] - V[i, j, b, a]) * den
-    end = time.monotonic()
-
-    print(f"MP2 energy: {Emp2:.10f} [Eh]")
-    print(f"Time taken: {end - start:.4f} seconds")
 
     assert Emp2 == approx(energy_mp2)
 
 
-# Tests below use reference values from PYSCF using the cc-pVQZ basis set and the cc-pVQZ-JKFIT auxiliary basis set
+# The large-basis RHF and UHF reference energies use PySCF with cc-pVQZ/cc-pVQZ-JKFIT.
 
 
 def test_rhf_mp2():
@@ -112,8 +103,8 @@ def test_rhf_mp2():
     mp2 = RMP2(store_t2=True)(scf)
     mp2.run()
 
-    g1 = mp2.make_1rdm()
-    g2 = mp2.make_2rdm(g1)
+    g1 = mp2.make_rdm(order=1, spin_type="sf")
+    g2 = mp2.make_rdm(order=2, spin_type="sf")
 
     moints = RestrictedMOIntegrals(system, scf.C[0], list(range(scf.nmo)))
     Ecore = moints.E
@@ -140,7 +131,7 @@ def test_rhf_mp2_1rdm_does_not_store_t2():
     mp2 = RMP2(store_t2=False)(scf)
     mp2.run()
 
-    g1 = mp2.make_1rdm()
+    g1 = mp2.make_rdm(order=1, spin_type="sf")
 
     assert scf.E == approx(erhf)
     assert mp2.E_total == approx(emp2)
@@ -165,15 +156,39 @@ def test_rhf_mp2_rdms_do_not_require_stored_t2():
     local = RMP2(store_t2=False)(scf)
     local.run()
 
-    gamma1_stored = stored.make_1rdm()
-    gamma1_local = local.make_1rdm()
-    gamma2_stored = stored.make_2rdm(gamma1_stored)
-    gamma2_local = local.make_2rdm(gamma1_local)
+    gamma1_stored = stored.make_rdm(order=1, spin_type="sf")
+    gamma1_local = local.make_rdm(order=1, spin_type="sf")
+    gamma2_stored = stored.make_rdm(order=2, spin_type="sf")
+    gamma2_local = local.make_rdm(order=2, spin_type="sf")
 
     assert local.E_total == approx(stored.E_total)
     assert np.allclose(gamma1_local, gamma1_stored, atol=1e-12)
     assert np.allclose(gamma2_local, gamma2_stored, atol=1e-12)
     assert_t2_not_stored(local)
+
+    C = scf.C[0]
+    assert np.allclose(
+        stored.make_rdm(1, spin_type="spin_free", ao_repr=True),
+        C @ gamma1_stored @ C.T,
+    )
+    for builder in (stored.make_rdm, stored.make_cumulant):
+        mo_density = builder(2, spin_type="sf", ao_repr=False)
+        expected_ao = np.einsum(
+            "pi,qj,rk,sl,ijkl->pqrs", C, C, C, C, mo_density, optimize=True
+        )
+        assert np.allclose(builder(2, spin_type="sf", ao_repr=True), expected_ao)
+
+
+def test_mp2_density_request_validation():
+    restricted = RMP2()
+    with pytest.raises(ValueError, match="spin_type"):
+        restricted.make_rdm(1, spin_type="sd")
+    with pytest.raises(ValueError, match="RDM order"):
+        restricted.make_rdm(3, spin_type="sf")
+    with pytest.raises(ValueError, match="cumulant order"):
+        restricted.make_cumulant(1, spin_type="sf")
+    with pytest.raises(RuntimeError, match="Run MP2"):
+        restricted.make_rdm(1, spin_type="sf")
 
 
 def test_h4_rhf_mp2():
@@ -227,10 +242,10 @@ def test_sd_sf_cumulants():
     mp2 = UMP2(store_t2=True)(scf)
     mp2.run()
 
-    lambda2_sf = mp2._make_mp2_sf_2cumulants(mp2.make_1rdm_sf(), mp2.make_2rdm_sf())
-    lambda2_aa, lambda2_ab, lambda2_bb = mp2.make_2cumulant_sd(ao_repr=True)
+    lambda2_sf = mp2.make_cumulant(order=2, spin_type="sf")
+    lambda2_aa, lambda2_ab, lambda2_bb = mp2.make_cumulant(order=2, spin_type="sd", ao_repr=True)
     lambda2_sf_from_sd = (
-        lambda2_aa + lambda2_bb + lambda2_ab + lambda2_ab.transpose(2, 3, 0, 1)
+        lambda2_aa + lambda2_bb + lambda2_ab + lambda2_ab.transpose(1, 0, 3, 2)
     )
 
     assert np.allclose(lambda2_sf, lambda2_sf_from_sd, atol=1e-10)
@@ -238,7 +253,7 @@ def test_sd_sf_cumulants():
 
 def test_triplet_h2o_rohf_mp2():
     erohf = -75.805109024040
-    emp2 = -76.0707816462552
+    emp2 = -76.0707816462552  # Doubles-only correction in the effective ROHF orbitals.
 
     xyz = """
     O            0.000000000000     0.000000000000    -0.061664597388
@@ -293,9 +308,12 @@ def test_triplet_h2o_uhf_mp2_rdms():
 
     assert not np.allclose(mp2.Ca, mp2.Cb, atol=1e-10)
     assert_uhf_rdm_invariants(mp2, scf.na, scf.nb, system.ints_overlap())
+    for builder in (mp2.make_rdm, mp2.make_cumulant):
+        with pytest.raises(ValueError, match="common AO basis"):
+            builder(2, spin_type="sf", ao_repr=False)
 
-    gamma1 = mp2.make_1rdm_sd(ao_repr=True)
-    gamma2 = mp2.make_2rdm_sd(ao_repr=True)
+    gamma1 = mp2.make_rdm(order=1, spin_type="sd", ao_repr=True)
+    gamma2 = mp2.make_rdm(order=2, spin_type="sd", ao_repr=True)
     H_ao = system.ints_hcore()
     V_ao = system.fock_builder.two_electron_integrals_block(np.eye(system.nbf))
     rdm_energy = mp2.energy_given_rdms(
@@ -309,6 +327,23 @@ def test_triplet_h2o_uhf_mp2_rdms():
         gamma2[1],
     )
     assert rdm_energy == approx(mp2.E_total)
+
+    # Build each MO integral block from the orbitals of the corresponding spin.
+    ca, cb = mp2.Ca, mp2.Cb
+    h_mo = (ca.T @ H_ao @ ca, cb.T @ H_ao @ cb)
+    integrals = system.fock_builder.two_electron_integrals_gen_block
+    v_mo = (
+        integrals(ca, ca, ca, ca),
+        integrals(ca, cb, ca, cb),
+        integrals(cb, cb, cb, cb),
+    )
+    ga, gb = mp2.make_rdm(order=1, spin_type="sd")
+    gaa, gab, gbb = mp2.make_rdm(order=2, spin_type="sd")
+    e_mo = mp2.energy_given_rdms(
+        system.nuclear_repulsion, h_mo, v_mo, ga, gb,
+        gamma2_aa=gaa, gamma2_ab=gab, gamma2_bb=gbb,
+    )
+    assert e_mo == approx(mp2.E_total)
 
 
 def test_triplet_h2o_uhf_mp2_1rdm_does_not_store_t2():
@@ -325,7 +360,7 @@ def test_triplet_h2o_uhf_mp2_1rdm_does_not_store_t2():
     mp2 = UMP2(store_t2=False)(scf)
     mp2.run()
 
-    gamma1_a, gamma1_b = mp2.make_1rdm_sd()
+    gamma1_a, gamma1_b = mp2.make_rdm(order=1, spin_type="sd")
 
     assert scf.E == approx(euhf)
     assert mp2.E_total == approx(emp2)
@@ -351,10 +386,10 @@ def test_uhf_mp2_rdms_do_not_require_stored_t2():
     local = UMP2(store_t2=False)(scf)
     local.run()
 
-    gamma1_stored = stored.make_1rdm_sd()
-    gamma1_local = local.make_1rdm_sd()
-    gamma2_stored = stored.make_2rdm_sd(gamma1_stored)
-    gamma2_local = local.make_2rdm_sd(gamma1_local)
+    gamma1_stored = stored.make_rdm(order=1, spin_type="sd")
+    gamma1_local = local.make_rdm(order=1, spin_type="sd")
+    gamma2_stored = stored.make_rdm(order=2, spin_type="sd")
+    gamma2_local = local.make_rdm(order=2, spin_type="sd")
 
     assert local.E_total == approx(stored.E_total)
     for stored_block, local_block in zip(gamma1_stored, gamma1_local):

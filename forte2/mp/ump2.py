@@ -4,6 +4,7 @@ import time
 import numpy as np
 
 from .mp2_base import MP2Base
+from forte2.ci.ci_utils import make_2cumulant_so
 from forte2.scf import UHF
 
 
@@ -12,8 +13,8 @@ class UMP2(MP2Base):
     """Density-fitted MP2 for a UHF reference.
 
     Bind the method to a UHF object, call :meth:`run`, and then request
-    spin-resolved density matrices with :meth:`make_1rdm_sd` and
-    :meth:`make_2rdm_sd`. Spin-summed densities are formed after transforming
+    density matrices with :meth:`make_rdm` or :meth:`make_cumulant`.
+    Spin-summed densities are formed after transforming
     each spin block to the AO basis.
 
     Returns
@@ -21,6 +22,8 @@ class UMP2(MP2Base):
     float
         MP2 total energy (E_HF + E_corr).
     """
+
+    _spin_free_in_ao = True
 
     def __call__(self, parent_method):
         if not isinstance(parent_method, UHF):
@@ -62,7 +65,6 @@ class UMP2(MP2Base):
 
     def run(self):
         t0 = time.monotonic()
-        mem0 = self._memory_snapshot()
 
         self._startup()
 
@@ -74,7 +76,7 @@ class UMP2(MP2Base):
         self.E = self.E_total
 
         self.executed = True
-        self._log_completion(time.monotonic() - t0, self._t2_norm(), mem0)
+        self._log_completion(time.monotonic() - t0, self._t2_norm())
         return self.E_total
 
     def _build_df_iaQ(self):
@@ -203,82 +205,58 @@ class UMP2(MP2Base):
 
     def _make_mp2_1rdm_intermediates(self, t2=None):
         if t2 is None:
-            t2 = self._get_t2_for_rdms()
-        t2_a, t2_b, t2_ab = t2
+            t2 = (self.t2_a, self.t2_b, self.t2_ab)
+        t2_aa, t2_bb, t2_ab = t2
+        # For a beta partner and an alpha density, read the same mixed-spin
+        # amplitudes with the two occupied and two virtual indices exchanged.
+        t2_ba = None if t2_ab is None else t2_ab.transpose(1, 0, 3, 2)
+        gamma_a = self._one_spin_1rdm(0, (t2_aa, t2_ba))
+        gamma_b = self._one_spin_1rdm(1, (t2_ab, t2_bb))
+        return gamma_a, gamma_b
 
-        naocc = self.naocc
-        nbocc = self.nbocc
+    def _one_spin_1rdm(self, spin, stored_amplitudes):
+        """Accumulate one spin density with one partner occupied orbital at a time."""
+        occupations = (self.naocc, self.nbocc)
+        eps = (self.eps_a, self.eps_b)
+        nocc = occupations[spin]
+        gamma = np.zeros((self.nmo, self.nmo), dtype=self.B_iaQ[spin].dtype)
+        gamma[:nocc, :nocc] = np.eye(nocc)
+        occupied = gamma[:nocc, :nocc]
+        virtual = gamma[nocc:, nocc:]
 
-        # =========================
-        # ALPHA BLOCKS
-        # =========================
+        for partner, stored in enumerate(stored_amplitudes):
+            n_partner = occupations[partner]
+            weight = 0.5 if partner == spin else 1.0
+            if stored is None:
+                # The denominator still needs the energy of the fixed partner
+                # orbital i. Axes are (j_spin, a_partner, b_spin).
+                e_jab = (
+                    eps[spin][:nocc, None, None]
+                    - eps[partner][None, n_partner:, None]
+                    - eps[spin][None, None, nocc:]
+                )
 
-        # occupied-occupied
-        doo_a = -0.5 * np.einsum("imef,jmef->ij", t2_a, t2_a, optimize=True)
-        doo_a -= np.einsum("iMef,jMef->ij", t2_ab, t2_ab, optimize=True)
+            for i in range(n_partner):
+                if stored is None:
+                    g = np.einsum(
+                        "aQ,jbQ->jab",
+                        self.B_iaQ[partner][i],
+                        self.B_iaQ[spin],
+                        optimize=True,
+                    )
+                    if partner == spin:
+                        g -= g.swapaxes(1, 2)
+                    t = self._safe_divide(g, eps[partner][i] + e_jab, out=g)
+                else:
+                    t = stored[i]
 
-        # virtual-virtual
-        dvv_a = 0.5 * np.einsum("mnae,mnbe->ab", t2_a, t2_a, optimize=True)
-        dvv_a += np.einsum("mNae,mNbe->ab", t2_ab, t2_ab, optimize=True)
+                occupied -= weight * np.einsum("jab,kab->jk", t, t, optimize=True)
+                virtual += weight * np.einsum("jab,jac->bc", t, t, optimize=True)
 
-        # =========================
-        # BETA BLOCKS
-        # =========================
-
-        doo_b = -0.5 * np.einsum("imef,jmef->ij", t2_b, t2_b, optimize=True)
-        doo_b -= np.einsum("mief,mjef->ij", t2_ab, t2_ab, optimize=True)
-
-        dvv_b = 0.5 * np.einsum("mnae,mnbe->ab", t2_b, t2_b, optimize=True)
-        dvv_b += np.einsum("mnea,mneb->ab", t2_ab, t2_ab, optimize=True)
-
-        # =========================
-        # BUILD DENSITY MATRICES
-        # =========================
-
-        gamma1_a = np.zeros((self.nmo, self.nmo), dtype=t2_a.dtype)
-        gamma1_b = np.zeros((self.nmo, self.nmo), dtype=t2_b.dtype)
-
-        # reference occupations
-        gamma1_a[:naocc, :naocc] = np.eye(naocc)
-        gamma1_b[:nbocc, :nbocc] = np.eye(nbocc)
-
-        # add MP2 corrections
-        gamma1_a[:naocc, :naocc] += doo_a
-        gamma1_a[naocc:, naocc:] += dvv_a
-
-        gamma1_b[:nbocc, :nbocc] += doo_b
-        gamma1_b[nbocc:, nbocc:] += dvv_b
-
-        # enforce Hermiticity
-        gamma1_a = 0.5 * (gamma1_a + gamma1_a.T)
-        gamma1_b = 0.5 * (gamma1_b + gamma1_b.T)
-        return gamma1_a, gamma1_b
+        return gamma
 
     def _make_mp2_sf_1rdm(self, gamma1_a, gamma1_b):
-        # spin-free
-        gamma1_sf = gamma1_a + gamma1_b
-        gamma1_sf = 0.5 * (gamma1_sf + gamma1_sf.T)
-        return gamma1_sf
-
-    @staticmethod
-    def _transform_1rdm_mo_to_ao(gamma1, C):
-        """Transform a one-particle density matrix from MO to AO basis."""
-        return np.einsum("pi,ij,qj->pq", C, gamma1, C.conj(), optimize=True)
-
-    @staticmethod
-    def _transform_2rdm_mo_to_ao(gamma2, C_left, C_right=None):
-        """Transform a same-spin or mixed-spin 2-RDM from MO to AO basis."""
-        if C_right is None:
-            C_right = C_left
-        return np.einsum(
-            "ijkl,pi,qj,rk,sl->pqrs",
-            gamma2,
-            C_left.conj(),
-            C_left,
-            C_right.conj(),
-            C_right,
-            optimize=True,
-        )
+        return gamma1_a + gamma1_b
 
     def _make_mp2_2rdm(self, gamma1_a, gamma1_b, t2=None):
         if t2 is None:
@@ -289,94 +267,62 @@ class UMP2(MP2Base):
         naocc = self.naocc
         nbocc = self.nbocc
 
-        # =========================
-        # Allocate spin blocks
-        # =========================
-        common_dtype = np.result_type(t2_a, t2_b, t2_ab)
-        dm2_aa = np.zeros((nmo, nmo, nmo, nmo), dtype=common_dtype)
-        dm2_bb = np.zeros((nmo, nmo, nmo, nmo), dtype=common_dtype)
-        dm2_ab = np.zeros((nmo, nmo, nmo, nmo), dtype=common_dtype)
+        # Γ[p,q,r,s] = ⟨p† q† s r⟩. In the ab block, p,r are alpha and q,s beta.
+        dtype = np.result_type(t2_a, t2_b, t2_ab)
+        dm2_aa = np.zeros((nmo,) * 4, dtype=dtype)
+        dm2_ab = np.zeros_like(dm2_aa)
+        dm2_bb = np.zeros_like(dm2_aa)
 
-        # =========================
-        # Linear amplitude terms in chemist's RDM ordering
-        # =========================
-        tmp = t2_a.transpose(0, 2, 1, 3)
-        dm2_aa[:naocc, naocc:, :naocc, naocc:] = tmp
-        dm2_aa[naocc:, :naocc, naocc:, :naocc] = tmp.conj().transpose(1, 0, 3, 2)
+        dm2_aa[:naocc, :naocc, naocc:, naocc:] = t2_a
+        dm2_aa[naocc:, naocc:, :naocc, :naocc] = t2_a.conj().transpose(2, 3, 0, 1)
+        dm2_bb[:nbocc, :nbocc, nbocc:, nbocc:] = t2_b
+        dm2_bb[nbocc:, nbocc:, :nbocc, :nbocc] = t2_b.conj().transpose(2, 3, 0, 1)
+        dm2_ab[:naocc, :nbocc, naocc:, nbocc:] = t2_ab
+        dm2_ab[naocc:, nbocc:, :naocc, :nbocc] = t2_ab.conj().transpose(2, 3, 0, 1)
 
-        tmp = t2_b.transpose(0, 2, 1, 3)
-        dm2_bb[:nbocc, nbocc:, :nbocc, nbocc:] = tmp
-        dm2_bb[nbocc:, :nbocc, nbocc:, :nbocc] = tmp.conj().transpose(1, 0, 3, 2)
-
-        dm2_ab[:naocc, naocc:, :nbocc, nbocc:] = t2_ab.transpose(0, 2, 1, 3)
-        dm2_ab[naocc:, :naocc, nbocc:, :nbocc] = t2_ab.conj().transpose(2, 0, 3, 1)
-
-        # =========================
-        # Add one-body corrections and the reference determinant
-        # =========================
-        dm1_a = gamma1_a.copy()
-        dm1_b = gamma1_b.copy()
-        dm1_a[np.diag_indices(naocc)] -= 1.0
-        dm1_b[np.diag_indices(nbocc)] -= 1.0
-
+        # One-body corrections crossed with the reference spin densities.
+        da = gamma1_a.copy()
+        db = gamma1_b.copy()
+        da[np.diag_indices(naocc)] -= 1.0
+        db[np.diag_indices(nbocc)] -= 1.0
+        for block, delta, nocc in ((dm2_aa, da, naocc), (dm2_bb, db, nbocc)):
+            for i in range(nocc):
+                block[i, :, i, :] += delta
+                block[:, i, :, i] += delta
+                block[:, i, i, :] -= delta
+                block[i, :, :, i] -= delta
+            i, j = np.ogrid[:nocc, :nocc]
+            block[i, j, i, j] += 1.0
+            block[i, j, j, i] -= 1.0
         for i in range(naocc):
-            dm2_aa[i, i, :, :] += dm1_a.T
-            dm2_aa[:, :, i, i] += dm1_a.T
-            dm2_aa[:, i, i, :] -= dm1_a.T
-            dm2_aa[i, :, :, i] -= dm1_a
-            dm2_ab[i, i, :, :] += dm1_b.T
-
-        for i in range(nbocc):
-            dm2_bb[i, i, :, :] += dm1_b.T
-            dm2_bb[:, :, i, i] += dm1_b.T
-            dm2_bb[:, i, i, :] -= dm1_b.T
-            dm2_bb[i, :, :, i] -= dm1_b
-            dm2_ab[:, :, i, i] += dm1_a.T
-
-        for i in range(naocc):
-            for j in range(naocc):
-                dm2_aa[i, i, j, j] += 1.0
-                dm2_aa[i, j, j, i] -= 1.0
-        for i in range(nbocc):
-            for j in range(nbocc):
-                dm2_bb[i, i, j, j] += 1.0
-                dm2_bb[i, j, j, i] -= 1.0
-        for i in range(naocc):
-            for j in range(nbocc):
-                dm2_ab[i, i, j, j] += 1.0
-
+            dm2_ab[i, :, i, :] += db
+        for j in range(nbocc):
+            dm2_ab[:, j, :, j] += da
+        i, j = np.ogrid[:naocc, :nbocc]
+        dm2_ab[i, j, i, j] += 1.0
         return dm2_aa, dm2_ab, dm2_bb
 
     def _make_mp2_sf_2rdm(self, gamma2_aa, gamma2_ab, gamma2_bb):
-        gamma2_sf = (
-            gamma2_aa
-            + gamma2_bb
-            + gamma2_ab
-            + gamma2_ab.transpose(2, 3, 0, 1)
-        )
-
-        # # =========================
-        # # Enforce symmetries
-        # # =========================
-        gamma2_sf = 0.5 * (gamma2_sf + gamma2_sf.transpose(1, 0, 3, 2))
-        gamma2_sf = 0.5 * (gamma2_sf + gamma2_sf.transpose(2, 3, 0, 1))
-        return gamma2_sf
-
-    def _make_mp2_sf_2cumulants(self, gamma1, gamma2):
-        term1 = np.einsum("pq,rs->pqrs", gamma1, gamma1)
-        term2 = np.einsum("ps,rq->pqrs", gamma1, gamma1)
-        gamma2_0 = term1 - 0.5 * term2
-        return gamma2 - gamma2_0
+        # Exchange both particle labels to obtain the beta-alpha block.
+        return gamma2_aa + gamma2_bb + gamma2_ab + gamma2_ab.transpose(1, 0, 3, 2)
 
     def energy_given_rdms(
         self, Ecore, H, V, gamma1_a, gamma1_b, gamma2_aa, gamma2_bb, gamma2_ab
     ):
-        """Compute the MP2 energy by contracting the RDMs."""
-        e1 = np.einsum("pq,qp->", H, gamma1_a + gamma1_b, optimize=True)
+        """Contract spin densities with physicists' integrals in matching bases.
 
-        e2 = 0.5 * np.einsum("pqrs,prqs", V, gamma2_aa + gamma2_bb, optimize=True)
-        e2 += np.einsum("pqrs,prqs", V, gamma2_ab, optimize=True)
-
+        For spin-resolved MO densities, pass ``H=(H_a, H_b)`` and
+        ``V=(V_aa, V_ab, V_bb)``. In ``V_ab[p,q,r,s]``, indices p,r
+        use alpha orbitals and q,s use beta orbitals. For densities already
+        transformed into one common basis (e.g. AO), pass its single H and V.
+        Pass the two-body densities by name or in the argument order aa, bb, ab.
+        """
+        h_a, h_b = H if isinstance(H, (tuple, list)) else (H, H)
+        v_aa, v_ab, v_bb = V if isinstance(V, (tuple, list)) else (V, V, V)
+        e1 = np.einsum("pq,pq->", h_a, gamma1_a) + np.einsum("pq,pq->", h_b, gamma1_b)
+        e2 = 0.5 * np.einsum("pqrs,pqrs->", v_aa, gamma2_aa)
+        e2 += np.einsum("pqrs,pqrs->", v_ab, gamma2_ab)
+        e2 += 0.5 * np.einsum("pqrs,pqrs->", v_bb, gamma2_bb)
         return Ecore + e1 + e2
 
     def make_1rdm_sd(self, ao_repr=False):
@@ -432,6 +378,8 @@ class UMP2(MP2Base):
             gamma2_sf = self.make_2rdm_sf()
         return self._make_mp2_sf_2cumulants(gamma1_sf, gamma2_sf)
 
+    make_2cumulant_sf = make_2cumulant
+
     def make_cumulants(self):
         """Return spin-summed one- and two-particle AO-basis tensors."""
         t2 = self._get_t2_for_rdms()
@@ -469,25 +417,9 @@ class UMP2(MP2Base):
         else:
             gamma2_aa, gamma2_ab, gamma2_bb = gamma2
 
-        # =========================
-        # SAME-SPIN (αα)
-        # =========================
-        term1_aa = np.einsum("pq,rs->pqrs", gamma1_a, gamma1_a)
-        term2_aa = np.einsum("ps,rq->pqrs", gamma1_a, gamma1_a)
-        lambda2_aa = gamma2_aa - (term1_aa - term2_aa)
-
-        # =========================
-        # SAME-SPIN (ββ)
-        # =========================
-        term1_bb = np.einsum("pq,rs->pqrs", gamma1_b, gamma1_b)
-        term2_bb = np.einsum("ps,rq->pqrs", gamma1_b, gamma1_b)
-        lambda2_bb = gamma2_bb - (term1_bb - term2_bb)
-
-        # =========================
-        # OPPOSITE-SPIN (αβ)
-        # =========================
-        term_ab = np.einsum("pq,rs->pqrs", gamma1_a, gamma1_b)
-        lambda2_ab = gamma2_ab - term_ab
+        lambda2_aa = make_2cumulant_so(gamma1_a, gamma2_aa)
+        lambda2_bb = make_2cumulant_so(gamma1_b, gamma2_bb)
+        lambda2_ab = gamma2_ab - np.einsum("pr,qs->pqrs", gamma1_a, gamma1_b)
 
         if ao_repr:
             lambda2_aa = self._transform_2rdm_mo_to_ao(lambda2_aa, self.Ca)

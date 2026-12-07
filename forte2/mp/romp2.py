@@ -6,11 +6,14 @@ from forte2.scf import ROHF, rohf_to_uhf
 
 @dataclass
 class ROMP2(UMP2):
-    """Density-fitted MP2 for an ROHF reference.
+    """Doubles-only density-fitted MP2 using canonical ROHF spatial orbitals.
+
+    Both spin channels use the eigenvalues of the effective ROHF Fock
+    operator. This approximation omits separate semicanonicalization of the
+    alpha and beta Fock matrices and the corresponding singles energy.
 
     Bind the method to an ROHF object, call :meth:`run`, and then request
-    optional density matrices with :meth:`make_1rdm`, :meth:`make_2rdm`, or
-    :meth:`make_cumulants`.
+    optional density matrices with :meth:`make_rdm` or :meth:`make_cumulant`.
 
     Returns
     -------

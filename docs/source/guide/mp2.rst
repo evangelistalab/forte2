@@ -1,10 +1,9 @@
 Density-fitted MP2
 ==================
 
-Forte2 provides density-fitted second-order Møller--Plesset methods for RHF,
-ROHF, and UHF references through ``RMP2``, ``ROMP2``, and ``UMP2``. These
-methods require a nonrelativistic reference and an auxiliary basis set. They
-currently correlate all occupied and virtual orbitals.
+Use ``RMP2`` with an RHF reference and ``UMP2`` with a UHF reference.
+Both methods use density fitting and correlate all occupied and virtual
+orbitals. Supply a nonrelativistic reference and an auxiliary basis set.
 
 Basic usage
 -----------
@@ -28,42 +27,56 @@ The following example runs RMP2 after an RHF calculation::
     mp2 = RMP2()(scf)
     energy = mp2.run()
 
-Use ``ROMP2`` with an ``ROHF`` reference and ``UMP2`` with a ``UHF``
-reference. The total energy is available as either ``mp2.E`` or
-``mp2.E_total``, and the correlation energy is ``mp2.E_corr``.
+The total energy is available as ``mp2.E`` or ``mp2.E_total``, and the
+correlation energy as ``mp2.E_corr``.
 
-Amplitude storage and density matrices
---------------------------------------
+ROHF references
+---------------
 
-``store_t2=False`` is the default. It avoids retaining the rank-four doubles
-amplitudes after evaluating the energy. Density matrices remain available:
-Forte2 rebuilds the required amplitudes locally and releases them after the
-requested density is formed. A full two-particle density matrix still has its
-inherent rank-four memory cost.
+``ROMP2`` evaluates a doubles-only correction using the converged ROHF
+spatial orbitals and their effective orbital energies for both spins.
+The denominators use these shared energies directly. The calculation omits
+spin-specific semicanonicalization and the occupied–virtual singles
+contribution of semicanonical ROHF-MP2.
 
-For RMP2, request spin-free MO-basis densities after ``run``::
+Density matrices and cumulants
+------------------------------
 
-    gamma1 = mp2.make_1rdm()
-    gamma2 = mp2.make_2rdm(gamma1)
+Call ``make_rdm`` or ``make_cumulant`` after ``run`` to obtain unrelaxed MP2
+densities. The two-particle density follows the same index order as CI,
+:math:`\Gamma_{pqrs} = \langle a_p^\dagger a_q^\dagger a_s a_r\rangle`.
+For RMP2 the spin-free tensors are in the spatial MO basis by default::
 
-ROMP2 and UMP2 return spin-resolved MO-basis blocks by default::
+    gamma1 = mp2.make_rdm(order=1, spin_type="sf")
+    gamma2 = mp2.make_rdm(order=2, spin_type="sf")
+    lambda2 = mp2.make_cumulant(order=2, spin_type="sf")
 
-    gamma1_a, gamma1_b = mp2.make_1rdm()
-    gamma2_aa, gamma2_ab, gamma2_bb = mp2.make_2rdm(
-        (gamma1_a, gamma1_b)
-    )
+For UMP2 and the ROHF doubles approximation, use ``spin_type="sd"`` to
+obtain blocks in their respective MO bases::
 
-For a genuine UHF reference, the alpha and beta blocks are expressed in
-different MO bases defined by :math:`C^\alpha` and :math:`C^\beta`. Set
-``ao_repr=True`` to transform each block with its corresponding coefficients::
+    gamma_a, gamma_b = mp2.make_rdm(order=1, spin_type="sd")
+    gamma_aa, gamma_ab, gamma_bb = mp2.make_rdm(order=2, spin_type="sd")
+    lambda_aa, lambda_ab, lambda_bb = mp2.make_cumulant(order=2, spin_type="sd")
 
-    gamma1_ao_a, gamma1_ao_b = mp2.make_1rdm_sd(ao_repr=True)
-    gamma2_ao_aa, gamma2_ao_ab, gamma2_ao_bb = mp2.make_2rdm_sd(
-        (gamma1_a, gamma1_b), ao_repr=True
-    )
+In the mixed block, indices :math:`p,r` refer to alpha orbitals and
+:math:`q,s` to beta orbitals. To combine the blocks, Forte2 transforms each
+index with its own spin's MO coefficients. Spin-free densities and cumulants
+from these methods are therefore expressed in the common AO basis::
 
-The spin-summed helpers perform these separate transformations before adding
-the blocks and therefore return AO-basis tensors::
+    gamma_ao = mp2.make_rdm(order=1, spin_type="sf")
+    lambda_ao = mp2.make_cumulant(order=2, spin_type="sf")
 
-    gamma1_ao = mp2.make_1rdm_sf()
-    gamma2_ao = mp2.make_2rdm_sf((gamma1_a, gamma1_b))
+To obtain the individual spin blocks in the AO basis, request
+``spin_type="sd", ao_repr=True``. For an energy contraction in this common
+basis, pass the AO one- and two-electron integrals to ``energy_given_rdms``.
+For spin-resolved MO densities, pass ``H=(H_a, H_b)`` and
+``V=(V_aa, V_ab, V_bb)`` with the same spin assignments on each index.
+
+Amplitude storage
+-----------------
+
+By default (``store_t2=False``), the energy calculation processes occupied
+pairs and discards their amplitudes. A one-particle density can also be
+built in batches. Requesting a two-particle density or cumulant rebuilds
+the full doubles amplitudes temporarily and allocates the dense output.
+Set ``store_t2=True`` to retain the amplitudes between requests.

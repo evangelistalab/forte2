@@ -1,13 +1,11 @@
 from dataclasses import dataclass, field
 from abc import ABC, abstractmethod
-import os
-import sys
 import time
-import resource
 
 import numpy as np
 
 from forte2.base_classes import Method
+from forte2.ci.ci_utils import make_2cumulant_sf, normalize_spin_type
 from forte2.helpers import logger
 
 
@@ -41,21 +39,15 @@ class MP2Base(Method, ABC):
     executed : bool
         Whether the MP2 calculation has been executed.
 
-    Note
+    Notes
     -----
-    This base class assumes spin-restricted tensors:
-        B: (nocc, nvir, naux)
-        t2: (nocc, nocc, nvir, nvir)
-
-    UHF overrides:
-        - _build_df_iaQ
-        - _build_t2_all
-        - RDM builders
-
-    and does NOT use base-class tensor conventions.
+    RMP2 stores one set of density-fitting factors and, when requested, one
+    doubles tensor. UMP2 and the ROHF doubles approximation use separate
+    alpha and beta factors and three spin blocks for the doubles amplitudes.
     """
 
     store_t2: bool = False
+    _spin_free_in_ao = False
 
     executed: bool = field(default=False, init=False)
 
@@ -68,6 +60,39 @@ class MP2Base(Method, ABC):
 
     @abstractmethod
     def __call__(self, parent_method): ...
+
+    def make_rdm(self, order: int, spin_type: str, *, ao_repr: bool | None = None):
+        """Return the unrelaxed one- or two-particle MP2 RDM after :meth:`run`.
+
+        RMP2 supports spin-free (``"sf"``) tensors in the MO basis by default.
+        ROMP2 and UMP2 support spin-dependent (``"sd"``) blocks in their own
+        MO bases, ordered (a, b) or (aa, ab, bb). Pass ``ao_repr=True`` for AO
+        blocks. Spin-free ROMP2 and UMP2 tensors use the common AO basis.
+        """
+        if order not in (1, 2):
+            raise ValueError(f"MP2 RDM order must be 1 or 2, got {order}.")
+        return self._request_density("1rdm" if order == 1 else "2rdm", spin_type, ao_repr)
+
+    def make_cumulant(self, order: int, spin_type: str, *, ao_repr: bool | None = None):
+        """Return the two-particle cumulant in the representation of :meth:`make_rdm`."""
+        if order != 2:
+            raise ValueError(f"MP2 cumulant order must be 2, got {order}.")
+        return self._request_density("2cumulant", spin_type, ao_repr)
+
+    def _request_density(self, quantity, spin_type, ao_repr):
+        spin_type = normalize_spin_type(spin_type.lower())
+        builder = getattr(self, f"make_{quantity}_{spin_type}", None)
+        if spin_type not in ("sd", "sf") or builder is None:
+            raise ValueError(f"{type(self).__name__} does not support spin_type={spin_type!r}.")
+        if not self.executed:
+            raise RuntimeError("Run MP2 before requesting density matrices or cumulants.")
+        if spin_type == "sf" and self._spin_free_in_ao:
+            if ao_repr is not None and not ao_repr:
+                raise ValueError(
+                    "Use the common AO basis for spin-free ROMP2 and UMP2 densities."
+                )
+            return builder()
+        return builder(ao_repr=ao_repr)
 
     @abstractmethod
     def make_1rdm(self): ...
@@ -86,57 +111,21 @@ class MP2Base(Method, ABC):
 
     def run(self):
         t0 = time.monotonic()
-        mem0 = self._memory_snapshot()
 
         self._startup()
 
         self.B_iaQ = self._build_df_iaQ()
 
-        self.t2, self.t2_as, self.E_corr = self._build_t2_all(self.B_iaQ)
+        self.t2, self.E_corr = self._build_t2_all(self.B_iaQ)
 
         self.E_total = self.parent_method.E + self.E_corr
         self.E = self.E_total
 
         self.executed = True
-        self._log_completion(time.monotonic() - t0, self._t2_norm(), mem0)
+        self._log_completion(time.monotonic() - t0, self._t2_norm())
         return self.E_total
 
-    def _memory_snapshot(self):
-        return {
-            "peak_rss_mb": self._peak_rss_mb(),
-            "current_rss_mb": self._current_rss_mb(),
-        }
-
-    def _peak_rss_mb(self):
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        if sys.platform == "darwin":
-            return peak / 1024**2
-        return peak / 1024.0
-
-    def _current_rss_mb(self):
-        try:
-            import psutil
-        except ImportError:
-            return None
-        return psutil.Process(os.getpid()).memory_info().rss / 1024**2
-
-    def _log_memory(self, start_mem):
-        end_peak = self._peak_rss_mb()
-        peak_delta = max(0.0, end_peak - start_mem["peak_rss_mb"])
-        logger.log_info1(f"Peak RSS = {end_peak:.1f} MB (delta {peak_delta:.1f} MB)")
-
-        end_current = self._current_rss_mb()
-        start_current = start_mem["current_rss_mb"]
-        if end_current is not None:
-            if start_current is not None:
-                current_delta = end_current - start_current
-                logger.log_info1(
-                    f"Current RSS = {end_current:.1f} MB (delta {current_delta:.1f} MB)"
-                )
-            else:
-                logger.log_info1(f"Current RSS = {end_current:.1f} MB")
-
-    def _log_completion(self, elapsed: float, t2_norm: float | None, start_mem):
+    def _log_completion(self, elapsed: float, t2_norm: float | None):
         logger.log_info1(f"{self._reference_label()}-MP2 calculation completed.")
         logger.log_info1(f"E(corr) = {self.E_corr:.13f} Eh")
         logger.log_info1(f"E(total) = {self.E_total:.13f} Eh")
@@ -144,7 +133,6 @@ class MP2Base(Method, ABC):
             logger.log_info1("||t2|| = not stored")
         else:
             logger.log_info1(f"||t2|| = {t2_norm}")
-        self._log_memory(start_mem)
         logger.log_info1(f"Time = {elapsed:.3f} s")
 
     def _reference_label(self) -> str:
@@ -155,6 +143,23 @@ class MP2Base(Method, ABC):
             return None
         return np.linalg.norm(self.t2)
 
+    _make_mp2_sf_2cumulants = staticmethod(make_2cumulant_sf)
+
+    @staticmethod
+    def _transform_1rdm_mo_to_ao(gamma1, C):
+        """Transform the creation and annihilation indices of ⟨p† q⟩."""
+        return np.einsum("ij,pi,qj->pq", gamma1, C.conj(), C, optimize=True)
+
+    @staticmethod
+    def _transform_2rdm_mo_to_ao(gamma2, C_left, C_right=None):
+        """Transform ⟨p† q† s r⟩, using each particle's own MO coefficients."""
+        if C_right is None:
+            C_right = C_left
+        return np.einsum(
+            "ijkl,pi,qj,rk,sl->pqrs",
+            gamma2, C_left.conj(), C_right.conj(), C_left, C_right,
+            optimize=True,
+        )
 
     def _safe_divide(self, num, denom, out=None, tiny=1e-12, label="MP2 denom"):
         mask = np.abs(denom) < tiny
