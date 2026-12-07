@@ -21,7 +21,8 @@ def pipek_mezey_rotation(Q, exponent, maxiter, g_tol):
     maxiter : int
         The maximum number of sweeps over all orbital pairs.
     g_tol : float
-        The convergence threshold on the largest element of the orbital-rotation gradient.
+        The convergence threshold on the largest element of the orbital-rotation gradient
+        and on the largest positive curvature along the rotation of an orbital pair.
 
     Returns
     -------
@@ -41,7 +42,7 @@ def pipek_mezey_rotation(Q, exponent, maxiter, g_tol):
     norb = Q.shape[1]
     U = np.eye(norb)
     nsweep = 0
-    while _max_gradient(Q, exponent) >= g_tol:
+    while not _is_maximum(Q, exponent, g_tol):
         if nsweep == maxiter:
             raise RuntimeError(
                 f"Orbital localization did not converge in {maxiter} sweeps. "
@@ -75,8 +76,17 @@ def _jacobi_rotation(qii, qjj, qij, exponent):
     return np.array([[c, -s], [s, c]])
 
 
-def _max_gradient(Q, exponent):
-    # dL/dphi_ij at phi = 0 is 2p sum_A Q^A_ij ((Q^A_ii)^(p-1) - (Q^A_jj)^(p-1))
-    d = np.einsum("aii->ai", Q) ** (exponent - 1)
-    G = 2 * exponent * np.einsum("aij,aij->ij", Q, d[:, :, None] - d[:, None, :])
-    return np.abs(G).max()
+def _is_maximum(Q, exponent, g_tol):
+    p = exponent
+    q = np.einsum("aii->ai", Q)
+    dq = q[:, :, None] - q[:, None, :]
+    d = q ** (p - 1)
+    dd = d[:, :, None] - d[:, None, :]
+    e = q ** (p - 2)
+    # gradient
+    G = 2 * p * np.einsum("aij,aij->ij", Q, dd)
+    # diagonal Hessian H_{ij,ij}, should be non-positive at maximum
+    H = 4 * p * (p - 1) * np.einsum("aij,aij->ij", Q**2, e[:, :, None] + e[:, None, :])
+    H -= 2 * p * np.einsum("aij,aij->ij", dq, dd)
+    np.fill_diagonal(H, 0)
+    return np.abs(G).max() < g_tol and H.max() <= g_tol

@@ -32,6 +32,10 @@ def test_iao_hcn():
     iao_b1 = IAO(system, C_occ, minao_basis=system.basis)
     lowdin = LowdinCharges(system)
     assert iao_b1.charge_matrices(C_occ) == approx(lowdin.charge_matrices(C_occ))
+    g1_b1 = iao_b1.make_sf_1rdm(2 * rhf.D[0])
+    _, charges_b1 = iao_partial_charge(system, g1_b1, minao_basis=system.basis)
+    populations = 2 * np.einsum("aii->a", lowdin.charge_matrices(C_occ))
+    assert charges_b1 == approx(system.atomic_charges - populations)
 
     mulliken = MullikenCharges(system)
     populations = 2 * np.einsum("aii->a", mulliken.charge_matrices(C_occ))

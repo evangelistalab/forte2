@@ -155,6 +155,32 @@ def test_localizer_h4_chain():
     assert mixed.mos.occupations is None
 
 
+def test_localizer_stationary_starts():
+    # the triplet's orbitals spread evenly over both atoms, a zero-gradient minimum
+    system = System(
+        xyz="H 0 0 0\nH 0 0 0.74",
+        basis_set="cc-pvdz",
+        auxiliary_basis_set="cc-pvtz-jkfit",
+        symmetry=False,
+    )
+    rohf = ROHF(charge=0, ms=1.0)(system)
+    loc = Localizer()(rohf)
+    loc.run()
+    assert loc.populations[0].max(axis=0) == approx([1.0, 1.0])
+
+    # an atom's orbitals are localized already, so nothing rotates
+    system = System(
+        xyz="N 0 0 0",
+        basis_set="cc-pvdz",
+        auxiliary_basis_set="cc-pvtz-jkfit",
+        symmetry=False,
+    )
+    rohf = ROHF(charge=0, ms=1.5)(system)
+    loc = Localizer()(rohf)
+    loc.run()
+    assert np.array_equal(loc.U, np.eye(loc.mos.nmo))
+
+
 def test_localizer_rejects_symmetry_and_bad_orbitals():
     system = System(
         xyz="N 0 0 0\nN 0 0 1.1",

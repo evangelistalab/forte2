@@ -160,7 +160,7 @@ def mulliken_population(system, g1):
     return (psdiag, charges - pop)
 
 
-def iao_partial_charge(system, g1_iao):
+def iao_partial_charge(system, g1_iao, minao_basis=None):
     """
     Perform partial charge analysis using IAOs.
 
@@ -171,6 +171,8 @@ def iao_partial_charge(system, g1_iao):
     g1_iao : NDArray
         The 1-particle spin-free density matrix in the IAO basis.
         Calulated using `forte2.orbitals.orbital_charges.IAO.make_sf_1rdm`.
+    minao_basis : Basis, optional
+        The minimal basis the IAOs were built from. Defaults to ``system.minao_basis``.
 
     Returns
     -------
@@ -179,7 +181,9 @@ def iao_partial_charge(system, g1_iao):
         partial charges for each atom.
     """
     g1diag = np.diag(g1_iao)
-    center_first_and_last = system.minao_basis.center_first_and_last
+    if minao_basis is None:
+        minao_basis = system.minao_basis
+    center_first_and_last = minao_basis.center_first_and_last
     charges = system.atomic_charges
     pop = np.array([g1diag[_[0] : _[1]].sum() for _ in center_first_and_last])
     return (g1diag, charges - pop)
