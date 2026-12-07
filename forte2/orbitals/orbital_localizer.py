@@ -121,7 +121,16 @@ class Localizer(Method):
         logger.log_info1(
             f"\nLocalizing orbitals with {self.charges} charges and exponent {self.exponent}"
         )
-        charges = [charge_model.charge_matrices(C[:, block]) for block in self.blocks]
+        try:
+            charges = [
+                charge_model.charge_matrices(C[:, block]) for block in self.blocks
+            ]
+        except ValueError as exc:
+            if "IAOs don't represent the orbitals" in str(exc):
+                exc.add_note(
+                    "Consider using AVAS with a matching active space or use Mulliken/Lowdin charges."
+                )
+            raise
         for block, Q in zip(self.blocks, charges):
             U_block, Q, nsweep = pipek_mezey_rotation(
                 Q, self.exponent, self.maxiter, self.g_tol
