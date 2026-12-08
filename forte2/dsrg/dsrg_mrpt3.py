@@ -98,6 +98,7 @@ class DSRG_MRPT3(SADSRGBase):
         direct = l2[p, q, p, q]
         exchange = l2[p, q, q, p]
         projected = np.zeros_like(l2)
+        # To adapt spinorbital cumulants to spin-free spatial-orbital-based.
         # For distinct orbitals only same-spin pairs survive in the exchange
         # element. In a spin-averaged multiplet their direct contribution is
         # (direct - exchange) / 3. At p == q the direct element takes precedence.
