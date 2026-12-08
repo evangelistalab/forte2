@@ -5,6 +5,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from forte2.base_classes import ActiveSpaceDriver, Method
+from forte2.base_classes.rebuild import fresh_copy
 from forte2.helpers import logger
 from forte2.orbitals import Semicanonicalizer
 from forte2.ci.ci_utils import pretty_print_ci_summary
@@ -198,6 +199,10 @@ class DSRGBase(Method):
                 logger.log_info1("-" * width)
             self.relax_energies[irelax, 0] = self.E_dsrg.real
             self.relax_energies[irelax, 2] = self.ints["E"].real
+            if irelax == 0:
+                # relax a copy, so that the reference's CI solver keeps the bare
+                # Hamiltonian and the reference states
+                self.ci_solver = fresh_copy(self.ci_solver)(self.parent_method)
             self.E_relaxed_ref = self.do_reference_relaxation()
             self.relax_eigvals_history.append(self.relax_eigvals)
             self.relax_energies[irelax, 1] = self.E_relaxed_ref.real
