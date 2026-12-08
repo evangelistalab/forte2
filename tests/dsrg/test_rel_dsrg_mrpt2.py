@@ -88,8 +88,15 @@ def test_mrpt2_n2_sa_nonrel():
     )
     mc = MCOptimizer(ci_solver)(avas)
 
+    # without relaxation, so the CI solver stays bare for the relaxed run below
+    fixed = RelDSRG_MRPT2(flow_param=0.5, save_hbar=True)(mc)
+    fixed.run()
+
     dsrg = RelDSRG_MRPT2(flow_param=0.5, relax_reference="once")(mc)
     dsrg.run()
+    assert fixed.hbar.hbar0 == approx_vtight(dsrg.hbar.hbar0)
+    assert fixed.hbar.hbar1 == approx_vtight(dsrg.hbar.hbar1)
+    assert fixed.hbar.hbar2 == approx_vtight(dsrg.hbar.hbar2)
     assert dsrg.relax_energies[0, 2] == approx(-108.956246895213)
     assert dsrg.relax_energies[0, 0] == approx(-109.134006255948)
     assert dsrg.relax_energies[0, 1] == approx(-109.135319188567)
@@ -226,10 +233,7 @@ def test_mrpt2_s_rel_sa_gauss_nuc():
     )
 
     # diagonalizing hbar should reproduce most recent relaxed energy
-    hbar0 = dsrg.hbar0
-    hbar1 = dsrg.hbar1_canon
-    hbar2 = dsrg.hbar2_canon
-    ci_solver.set_ints(hbar0, hbar1, hbar2)
+    ci_solver.set_ints(dsrg.hbar.hbar0, dsrg.hbar.hbar1, dsrg.hbar.hbar2)
     ci_solver.run()
     assert (ci_solver.E[5] - ci_solver.E[4]) * EH_TO_WN == pytest.approx(
         387.5233440732472, rel=1e-4
