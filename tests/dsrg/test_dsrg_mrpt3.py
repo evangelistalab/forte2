@@ -24,14 +24,16 @@ def _n2_system(symmetry=False):
     )
 
 
-def test_mrpt3_cumulant_option():
-    assert DSRG_MRPT3().cumulant_approximation == "full"
+@pytest.mark.parametrize("method", [DSRG_MRPT2, DSRG_MRPT3])
+def test_cumulant_option(method):
+    assert method().cumulant_approximation == "full"
     with pytest.raises(ValueError, match="cumulant_approximation"):
-        DSRG_MRPT3(cumulant_approximation="invalid")
+        method(cumulant_approximation="invalid")
 
 
 @pytest.mark.parametrize("mode", ["1-qdsrg", "2-qdsrg"])
-def test_mrpt3_projected_cumulants(mode, monkeypatch):
+@pytest.mark.parametrize("method", [DSRG_MRPT2, DSRG_MRPT3])
+def test_projected_cumulants(method, mode, monkeypatch):
     system = System(
         xyz="Li 0 0 0\nH 0 0 1.6",
         basis_set="sto-3g",
@@ -70,7 +72,6 @@ def test_mrpt3_projected_cumulants(mode, monkeypatch):
     assert np.max(np.abs(g1 - np.diag(g1.diagonal()))) > 1e-4
     if mode == "1-qdsrg":
         g1 = np.diag(g1.diagonal())
-        expected_l2.fill(0)
 
     make_rdm = solver.make_average_rdm
 
@@ -79,17 +80,21 @@ def test_mrpt3_projected_cumulants(mode, monkeypatch):
         return make_rdm(order)
 
     monkeypatch.setattr(solver, "make_average_rdm", low_order_rdm)
-    dsrg = DSRG_MRPT3(cumulant_approximation=mode)(ci).run()
+    dsrg = method(cumulant_approximation=mode, relax_reference="once")(ci).run()
     U = dsrg.Uactv
     expected_g1 = U.T @ g1 @ U
     assert dsrg.cumulants["gamma1"] == approx(expected_g1)
     assert dsrg.cumulants["eta1"] == approx(2 * np.eye(n) - expected_g1)
-    assert dsrg.cumulants["lambda2"] == approx(
-        np.einsum("ip,jq,ijkl,kr,ls->pqrs", U, U, expected_l2, U, U)
-    )
+    if mode == "1-qdsrg":
+        assert dsrg.cumulants["lambda2"] is None
+    else:
+        assert dsrg.cumulants["lambda2"] == approx(
+            np.einsum("ip,jq,ijkl,kr,ls->pqrs", U, U, expected_l2, U, U)
+        )
     assert dsrg.cumulants["lambda3"] is None
     assert dsrg.ints["E"] == approx(ci.E_avg)
     assert np.isfinite(dsrg.E_dsrg)
+    assert np.isfinite(dsrg.E_relaxed_ref)
 
 
 def test_sf_mrpt3_n2_ss():

@@ -29,6 +29,15 @@ class DSRG_MRPT2(SADSRGBase):
     relax_tol : float, optional, default=1e-6
         The convergence tolerance for reference relaxation (in Hartree).
 
+    cumulant_approximation : {"full", "1-qdsrg", "2-qdsrg"}, optional
+        Active-space cumulants used in the MRPT2 contractions. The default is
+        "full". "1-qdsrg" retains only the diagonal one-body density. "2-qdsrg"
+        retains the full one-body density and pair-diagonal spin-orbital
+        two-body cumulant elements with their exchange partners. Both projections
+        use the reference active orbitals before semicanonicalization and omit
+        the three-body cumulant. The bare reference energy and generalized Fock
+        matrix use the original state-averaged RDMs.
+
     Attributes
     ----------
     E_dsrg : float

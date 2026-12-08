@@ -1,6 +1,15 @@
 import numpy as np
 
-einsum = lambda *args, **kwargs: np.einsum(*args, **kwargs, optimize=True)
+
+def einsum(subscripts, *operands, zero=0.0):
+    """Contract DSRG tensors, treating an omitted cumulant (None) as zero.
+
+    Additive terms use scalar zero, which broadcasts to the accumulator.
+    Orbital rotations pass zero=None to preserve the omitted tensor.
+    """
+    if any(operand is None for operand in operands):
+        return zero
+    return np.einsum(subscripts, *operands, optimize=True)
 
 
 class _DSRGHelper:
@@ -110,9 +119,8 @@ class _DSRGHelper:
             C0 += scale * +1.000 * einsum('mnef,mnef->', V['ccvv'], S2['ccvv'])
             C0 += scale * +1.000 * einsum('muef,mvef,uv->', V['cavv'], S2['cavv'], g1)
             C0 += scale * +1.000 * einsum('mnve,mnue,uv->', V['ccav'], S2['ccav'], e1)
-        if l3 is not None:
-            C0 += scale * +1.000 * einsum('yxwe,vuze,xyzuwv->', V['aaav'], T2['aaav'], l3)
-            C0 += scale * -1.000 * einsum('mzuv,mwxy,xyzuwv->', V['caaa'], T2['caaa'], l3)
+        C0 += scale * +1.000 * einsum('yxwe,vuze,xyzuwv->', V['aaav'], T2['aaav'], l3)
+        C0 += scale * -1.000 * einsum('mzuv,mwxy,xyzuwv->', V['caaa'], T2['caaa'], l3)
 
         return C0
 

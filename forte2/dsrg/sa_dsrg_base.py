@@ -1,9 +1,11 @@
 from dataclasses import dataclass
+from typing import Literal, get_args
 
 import numpy as np
 
+from forte2.ci.ci_utils import make_2cumulant_sf
 from .dsrg_base import DSRGBase
-from .dsrg_common import _DSRGHelper
+from .dsrg_common import _DSRGHelper, einsum
 from .utils import (
     cas_energy_given_RDMs,
     compute_t1_block,
@@ -12,6 +14,8 @@ from .utils import (
     renormalize_V_block,
     rotate_active_ints,
 )
+
+CumulantApproximation = Literal["full", "1-qdsrg", "2-qdsrg"]
 
 
 @dataclass
@@ -24,17 +28,39 @@ class SADSRGBase(DSRGBase):
     holds, so a method can stream a block instead of storing it.
     """
 
+    cumulant_approximation: CumulantApproximation = "full"
+
     def __post_init__(self):
         super().__post_init__()
         self.requires_attrs |= {"two_component": False}
+        if self.cumulant_approximation not in get_args(CumulantApproximation):
+            raise ValueError(
+                "cumulant_approximation must be one of "
+                f"{', '.join(get_args(CumulantApproximation))}."
+            )
 
     def _reference_cumulants(self, g1, g2):
-        """Return active cumulants in the CI orbital basis before semicanonicalization."""
-        return (
-            g1,
-            self.ci_solver.make_average_cumulant(2),
-            self.ci_solver.make_average_cumulant(3),
-        )
+        """Project state-averaged cumulants in the reference active orbitals."""
+        if self.cumulant_approximation == "full":
+            return (
+                g1,
+                self.ci_solver.make_average_cumulant(2),
+                self.ci_solver.make_average_cumulant(3),
+            )
+        if self.cumulant_approximation == "1-qdsrg":
+            return np.diag(g1.diagonal()), None, None
+
+        l2 = make_2cumulant_sf(g1, g2)
+        p, q = np.indices(g1.shape)
+        direct = l2[p, q, p, q]
+        exchange = l2[p, q, q, p]
+        projected = np.zeros_like(l2)
+        # For distinct orbitals only same-spin pairs survive in the exchange
+        # element. In a spin-averaged multiplet their direct contribution is
+        # (direct - exchange) / 3. At p == q the direct element takes precedence.
+        projected[p, q, q, p] = (exchange - direct) / 3
+        projected[p, q, p, q] = direct
+        return g1, projected, None
 
     def get_integrals(self):
         """The reference energy, Fock blocks, orbital energies and cumulants.
@@ -56,38 +82,22 @@ class SADSRGBase(DSRGBase):
         self.Uactv = self.semicanonicalizer.Uactv.copy()
         self._space_slices = {"c": self.core, "a": self.actv, "v": self.virt}
 
+        U = self.Uactv
         cumulants = dict()
         cumulants["gamma1"] = np.einsum(
-            "ip,ij,jq->pq", self.Uactv, l1, self.Uactv.conj(), optimize=True
+            "ip,ij,jq->pq", U, l1, U.conj(), optimize=True
         )
         cumulants["eta1"] = (
             2 * np.eye(cumulants["gamma1"].shape[0]) - cumulants["gamma1"]
         )
-        if l2 is None:
-            cumulants["lambda2"] = np.zeros_like(g2)
-        else:
-            cumulants["lambda2"] = np.einsum(
-                "ip,jq,ijkl,kr,ls->pqrs",
-                self.Uactv,
-                self.Uactv,
-                l2,
-                self.Uactv.conj(),
-                self.Uactv.conj(),
-                optimize=True,
-            )
-        cumulants["lambda3"] = None
-        if l3 is not None:
-            cumulants["lambda3"] = np.einsum(
-                "ip,jq,kr,ijklmn,ls,mt,nu->pqrstu",
-                self.Uactv,
-                self.Uactv,
-                self.Uactv,
-                l3,
-                self.Uactv.conj(),
-                self.Uactv.conj(),
-                self.Uactv.conj(),
-                optimize=True,
-            )
+        # An omitted cumulant stays omitted under a change of basis.
+        cumulants["lambda2"] = einsum(
+            "ip,jq,ijkl,kr,ls->pqrs", U, U, l2, U.conj(), U.conj(), zero=None
+        )
+        cumulants["lambda3"] = einsum(
+            "ip,jq,kr,ijklmn,ls,mt,nu->pqrstu",
+            U, U, U, l3, U.conj(), U.conj(), U.conj(), zero=None
+        )
 
         _sl = self._space_slices
         ints = dict()

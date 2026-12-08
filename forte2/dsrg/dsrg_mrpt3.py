@@ -1,9 +1,7 @@
 from dataclasses import dataclass
-from typing import Literal
 
 import numpy as np
 
-from forte2.ci.ci_utils import make_2cumulant_sf
 from .sa_dsrg_base import SADSRGBase
 
 
@@ -77,34 +75,6 @@ class DSRG_MRPT3(SADSRGBase):
     .. [2] C. Li and F. A. Evangelista, "Driven similarity renormalization group for excited states: A state-averaged perturbation theory",
            J. Chem. Phys. 2018, 148, 124106.
     """
-
-    cumulant_approximation: Literal["full", "1-qdsrg", "2-qdsrg"] = "full"
-
-    def __post_init__(self):
-        super().__post_init__()
-        if self.cumulant_approximation not in ("full", "1-qdsrg", "2-qdsrg"):
-            raise ValueError(
-                "cumulant_approximation must be 'full', '1-qdsrg', or '2-qdsrg'."
-            )
-
-    def _reference_cumulants(self, g1, g2):
-        if self.cumulant_approximation == "full":
-            return super()._reference_cumulants(g1, g2)
-        if self.cumulant_approximation == "1-qdsrg":
-            return np.diag(g1.diagonal()), None, None
-
-        l2 = make_2cumulant_sf(g1, g2)
-        p, q = np.indices(g1.shape)
-        direct = l2[p, q, p, q]
-        exchange = l2[p, q, q, p]
-        projected = np.zeros_like(l2)
-        # To adapt spinorbital cumulants to spin-free spatial-orbital-based.
-        # For distinct orbitals only same-spin pairs survive in the exchange
-        # element. In a spin-averaged multiplet their direct contribution is
-        # (direct - exchange) / 3. At p == q the direct element takes precedence.
-        projected[p, q, q, p] = (exchange - direct) / 3
-        projected[p, q, p, q] = direct
-        return g1, projected, None
 
     def get_integrals(self):
         ints, cumulants = super().get_integrals()
