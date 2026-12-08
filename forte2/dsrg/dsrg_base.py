@@ -4,10 +4,46 @@ from abc import abstractmethod
 import numpy as np
 from numpy.typing import NDArray
 
-from forte2.base_classes import ActiveSpaceDriver, Method
+from forte2.base_classes import Method
+from forte2.base_classes.rebuild import fresh_copy
 from forte2.helpers import logger
 from forte2.orbitals import Semicanonicalizer
 from forte2.ci.ci_utils import pretty_print_ci_summary
+
+
+@dataclass(frozen=True)
+class DSRGHbar:
+    """A DSRG energy and its de-normal-ordered active-space effective Hamiltonian.
+
+    The one- and two-body terms are in the active basis of the reference's CI
+    solver, so terms from DSRG calculations on the same reference can be
+    combined. Subtracting two gives a shift that a downstream DSRG method adds
+    to its own energy and effective Hamiltonian.
+
+    Attributes
+    ----------
+    e_dsrg : float
+        The DSRG energy with the reference the Hamiltonian was built on.
+    hbar0 : float
+        The scalar term.
+    hbar1 : NDArray
+        The one-body term.
+    hbar2 : NDArray
+        The two-body term.
+    """
+
+    e_dsrg: float
+    hbar0: float
+    hbar1: NDArray
+    hbar2: NDArray
+
+    def __sub__(self, other):
+        return DSRGHbar(
+            self.e_dsrg - other.e_dsrg,
+            self.hbar0 - other.hbar0,
+            self.hbar1 - other.hbar1,
+            self.hbar2 - other.hbar2,
+        )
 
 
 @dataclass
@@ -25,23 +61,35 @@ class DSRGBase(Method):
     frozen_core_orbitals: int | list[int] = None
     frozen_virtual_orbitals: int | list[int] = None
 
+    # Build the active-space effective Hamiltonian even without reference relaxation
+    save_hbar: bool = False
+
     # Non-init attributes
     converged: bool = field(init=False, default=False)
-    _hbar0: float | None = field(init=False, default=None)
-    _hbar1_canon: NDArray | None = field(init=False, default=None)
-    _hbar2_canon: NDArray | None = field(init=False, default=None)
+    # The DSRG energy before the parent's hbar_shift, if any, is added
+    _E_dsrg_bare: float | None = field(init=False, default=None)
+    # The energy and effective Hamiltonian, set by _build_hbar
+    hbar: DSRGHbar | None = field(init=False, default=None)
 
     def __call__(self, parent_method):
+        _reject_dsrg_parent(self, parent_method)
         self._register_parent_method(parent_method)
-        assert isinstance(self.parent_method, ActiveSpaceDriver), (
-            "Parent method must be a driver that owns an active-space solver "
-            f"(CI or MCOptimizer), got {type(self.parent_method).__name__}."
-        )
+        if "hbar_shift" in parent_method.provides and (
+            self.frozen_core_orbitals is not None
+            or self.frozen_virtual_orbitals is not None
+        ):
+            raise ValueError(
+                f"Set frozen orbitals on {type(parent_method).__name__}, whose "
+                "hbar_shift is built for its own frozen orbitals, not on "
+                f"{type(self).__name__}."
+            )
         return self
 
     def __post_init__(self):
         self.requires = {"system", "mos", "mo_space"}
         self.provides = {"system", "mos", "mo_space"}
+        # the reference: a driver (CI or MCOptimizer), or a method that passes one on
+        self.requires_attrs |= {"ci_solver": None}
 
         # parse reference relaxation options
         if isinstance(self.relax_reference, bool):
@@ -71,6 +119,7 @@ class DSRGBase(Method):
         # [Edsrg(fixed_reference), Edsrg(relaxed_reference), Eref]
         self.relax_energies = np.zeros((self.nrelax + 1, 3))
         self.relax_eigvals_history = []
+        self.hbar = None
 
         if not self.parent_method.executed:
             self.parent_method.run()
@@ -128,14 +177,35 @@ class DSRGBase(Method):
         self.fock_builder = self.system.fock_builder
         self.ints, self.cumulants = self.get_integrals()
 
+    @property
+    def _hbar_shift(self):
+        if "hbar_shift" not in self.parent_method.provides:
+            return None
+        return self.parent_method.hbar_shift
+
+    def _solve(self, form_hbar):
+        """Solve, and return the energy with the parent's shift, if any, added."""
+        e_dsrg = self.solve_dsrg(form_hbar)
+        if abs(e_dsrg.imag) > 1e-12:
+            logger.log_warning(
+                f"DSRG energy has a significant imaginary component: {e_dsrg.imag}"
+            )
+        self._E_dsrg_bare = e_dsrg
+        if self.save_hbar:
+            self._build_hbar()
+        if self._hbar_shift is None:
+            return e_dsrg
+        return e_dsrg + self.ints["E_shift"]
+
     def run(self):
         self._startup()
-        form_hbar = self.nrelax > 0
+        form_hbar = self.nrelax > 0 or self.save_hbar
 
-        self.E_dsrg = self.solve_dsrg(form_hbar)
-        if abs(self.E_dsrg.imag) > 1e-12:
-            logger.log_warning(
-                f"DSRG energy has a significant imaginary component: {self.E_dsrg.imag}"
+        self.E_dsrg = self._solve(form_hbar)
+        if self._hbar_shift is not None:
+            logger.log_info1(
+                f"\n  Energy shift from {type(self.parent_method).__name__}: "
+                f"{self.ints['E_shift']:.12f}"
             )
 
         self.relax_energies[0, 0] = self.E_dsrg.real
@@ -159,6 +229,10 @@ class DSRGBase(Method):
                 logger.log_info1("-" * width)
             self.relax_energies[irelax, 0] = self.E_dsrg.real
             self.relax_energies[irelax, 2] = self.ints["E"].real
+            if irelax == 0:
+                # relax a copy, so that the reference's CI solver keeps the bare
+                # Hamiltonian and the reference states
+                self.ci_solver = fresh_copy(self.ci_solver)(self.parent_method)
             self.E_relaxed_ref = self.do_reference_relaxation()
             self.relax_eigvals_history.append(self.relax_eigvals)
             self.relax_energies[irelax, 1] = self.E_relaxed_ref.real
@@ -177,11 +251,7 @@ class DSRGBase(Method):
                 break
 
             self.ints, self.cumulants = self.get_integrals()
-            self.E_dsrg = self.solve_dsrg(form_hbar=form_hbar)
-            if abs(self.E_dsrg.imag) > 1e-12:
-                logger.log_warning(
-                    f"DSRG energy has a significant imaginary component: {self.E_dsrg.imag}"
-                )
+            self.E_dsrg = self._solve(form_hbar)
             self.E = self.E_dsrg
         else:
             if self.nrelax > 0:
@@ -233,24 +303,14 @@ class DSRGBase(Method):
     @abstractmethod
     def get_integrals(self): ...
 
-    @property
-    def hbar0(self):
-        if self._hbar0 is None:
-            raise RuntimeError("hbar0 is only available after reference relaxation!")
-        return self._hbar0
+    @abstractmethod
+    def _build_hbar(self): ...
 
-    @property
-    def hbar1_canon(self):
-        if self._hbar1_canon is None:
-            raise RuntimeError(
-                "hbar1_canon is only available after reference relaxation!"
-            )
-        return self._hbar1_canon
 
-    @property
-    def hbar2_canon(self):
-        if self._hbar2_canon is None:
-            raise RuntimeError(
-                "hbar2_canon is only available after reference relaxation!"
-            )
-        return self._hbar2_canon
+def _reject_dsrg_parent(method, parent_method):
+    """Refuse a DSRG method as the reference of another method."""
+    if isinstance(parent_method, DSRGBase):
+        raise TypeError(
+            f"{type(method).__name__} cannot use {type(parent_method).__name__} "
+            "as its reference: chain it onto CI or MCOptimizer."
+        )
