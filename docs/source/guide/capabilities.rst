@@ -42,6 +42,7 @@ Here is a (non-exhaustive) list of the current capabilities of Forte2:
   * Non-relativistic DSRG-MRPT2 with reference relaxation and state-averaging [8]_
   * Non-relativistic DSRG-MRPT3 with reference relaxation and state-averaging [12]_
   * Two-component relativistic DSRG-MRPT2 with reference relaxation and state-averaging [13]_
+  * Non-relativistic (Q)DSRG with cumulant truncation for quantum-ready effective Hamiltonians [14]_
   
 * Nuclear gradients and geometry optimization (see :doc:`gradients`)
 
@@ -72,3 +73,4 @@ References
 .. [11] Malmqvist, P. Å. Calculation of Transition Density Matrices by Nonunitary Orbital Transformations. Int. J. Quantum Chem. 1986, 30 (4), 479-494. https://doi.org/10.1002/qua.560300404.
 .. [12] Li, C.; Evangelista, F. A. Driven Similarity Renormalization Group: Third-Order Multireference Perturbation Theory. J. Chem. Phys. 2017, 146 (12), 124132. https://doi.org/10.1063/1.4979016.
 .. [13] Zhao, Z.; Evangelista, F. A. One-Step Relativistic Driven Similarity Renormalization Group Multireference Perturbation Theory. J. Chem. Theory Comput. 2026, 22 (14), 7230-7248. https://doi.org/10.1021/acs.jctc.6c00935.
+.. [14] Huang, R.; Li, C.; Evangelista, F. A. Leveraging Small-Scale Quantum Computers with Unitarily Downfolded Hamiltonians. PRX Quantum 2023, 4 (2), 020313. https://doi.org/10.1103/PRXQuantum.4.020313.

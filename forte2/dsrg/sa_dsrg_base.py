@@ -28,6 +28,14 @@ class SADSRGBase(DSRGBase):
         super().__post_init__()
         self.requires_attrs |= {"two_component": False}
 
+    def _reference_cumulants(self, g1, g2):
+        """Return active cumulants in the CI orbital basis before semicanonicalization."""
+        return (
+            g1,
+            self.ci_solver.make_average_cumulant(2),
+            self.ci_solver.make_average_cumulant(3),
+        )
+
     def get_integrals(self):
         """The reference energy, Fock blocks, orbital energies and cumulants.
 
@@ -37,8 +45,7 @@ class SADSRGBase(DSRGBase):
 
         g1 = self.ci_solver.make_average_rdm(1)
         g2 = self.ci_solver.make_average_rdm(2)
-        l2 = self.ci_solver.make_average_cumulant(2)
-        l3 = self.ci_solver.make_average_cumulant(3)
+        l1, l2, l3 = self._reference_cumulants(g1, g2)
         # self._C are the MCSCF canonical orbitals. We always use canonical orbitals to build the generalized Fock matrix.
         self.semicanonicalizer.semi_canonicalize(g1=g1, C_contig=self._C)
         # Freeze core orbitals by removing them from the semicanonicalized quantities
@@ -51,31 +58,36 @@ class SADSRGBase(DSRGBase):
 
         cumulants = dict()
         cumulants["gamma1"] = np.einsum(
-            "ip,ij,jq->pq", self.Uactv, g1, self.Uactv.conj(), optimize=True
+            "ip,ij,jq->pq", self.Uactv, l1, self.Uactv.conj(), optimize=True
         )
         cumulants["eta1"] = (
             2 * np.eye(cumulants["gamma1"].shape[0]) - cumulants["gamma1"]
         )
-        cumulants["lambda2"] = np.einsum(
-            "ip,jq,ijkl,kr,ls->pqrs",
-            self.Uactv,
-            self.Uactv,
-            l2,
-            self.Uactv.conj(),
-            self.Uactv.conj(),
-            optimize=True,
-        )
-        cumulants["lambda3"] = np.einsum(
-            "ip,jq,kr,ijklmn,ls,mt,nu->pqrstu",
-            self.Uactv,
-            self.Uactv,
-            self.Uactv,
-            l3,
-            self.Uactv.conj(),
-            self.Uactv.conj(),
-            self.Uactv.conj(),
-            optimize=True,
-        )
+        if l2 is None:
+            cumulants["lambda2"] = np.zeros_like(g2)
+        else:
+            cumulants["lambda2"] = np.einsum(
+                "ip,jq,ijkl,kr,ls->pqrs",
+                self.Uactv,
+                self.Uactv,
+                l2,
+                self.Uactv.conj(),
+                self.Uactv.conj(),
+                optimize=True,
+            )
+        cumulants["lambda3"] = None
+        if l3 is not None:
+            cumulants["lambda3"] = np.einsum(
+                "ip,jq,kr,ijklmn,ls,mt,nu->pqrstu",
+                self.Uactv,
+                self.Uactv,
+                self.Uactv,
+                l3,
+                self.Uactv.conj(),
+                self.Uactv.conj(),
+                self.Uactv.conj(),
+                optimize=True,
+            )
 
         _sl = self._space_slices
         ints = dict()
