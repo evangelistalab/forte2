@@ -77,8 +77,8 @@ attribute) and `_transition_property_energies`.
 
 Keeping these apart is what lets a downstream method re-invoke a solver's `run()` in a loop —
 MCSCF macro-iterations, DSRG reference relaxation — without re-running the finishing logic. A
-downstream method takes a *driver* as its parent (DSRG asserts this) and reaches the solver through
-`.ci_solver`. **A driver is not a solver**: it forwards the four RDM accessors (`make_rdm`,
+downstream method takes a *driver* as its parent (DSRG refuses a DSRG parent) and reaches the solver
+through `.ci_solver`. **A driver is not a solver**: it forwards the four RDM accessors (`make_rdm`,
 `make_cumulant`, `make_average_rdm`, `make_average_cumulant`) and copies the energies (`E`, `E_ci`,
 `E_avg`) plus `mo_space`, `mos` and `dtype`. Everything else the solver exposes is reached through
 `.ci_solver`, so reach for that rather than adding a forwarder.

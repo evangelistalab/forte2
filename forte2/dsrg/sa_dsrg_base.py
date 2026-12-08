@@ -92,6 +92,14 @@ class SADSRGBase(DSRGBase):
         }
         ints["eps"] = {x: self.eps[sl].copy() for x, sl in _sl.items()}
 
+        shift = self._hbar_shift
+        if shift is not None:
+            # The shift is an operator, so its energy follows the reference. It
+            # equals shift.e_dsrg only for the reference the shift was built on.
+            ints["E_shift"] = cas_energy_given_RDMs(
+                shift.hbar0, shift.hbar1, shift.hbar2, g1, g2
+            )
+
         return ints, cumulants
 
     def _b_blocks(self, pairs):
@@ -204,15 +212,23 @@ class SADSRGBase(DSRGBase):
         _hbar2 = self.hbar2 + np.einsum("ijab->abij", self.hbar2)
         _hbar2 += self.ints["V"]["aaaa"]
 
+        e_dsrg = self._E_dsrg_bare
         hbar0, _hbar1 = degno_active_sf(
-            self._E_dsrg_bare,
+            e_dsrg,
             _hbar1,
             _hbar2,
             self.cumulants["gamma1"],
             self.cumulants["lambda2"],
         )
         hbar1, hbar2 = rotate_active_ints(_hbar1, _hbar2, self.Uactv)
-        self.hbar = DSRGHbar(self._E_dsrg_bare, hbar0, hbar1, hbar2)
+
+        shift = self._hbar_shift
+        if shift is not None:
+            e_dsrg += self.ints["E_shift"]
+            hbar0 += shift.hbar0
+            hbar1 += shift.hbar1
+            hbar2 += shift.hbar2
+        self.hbar = DSRGHbar(e_dsrg, hbar0, hbar1, hbar2)
 
     def do_reference_relaxation(self):
         self._build_hbar()
