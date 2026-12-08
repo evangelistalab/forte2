@@ -1,6 +1,6 @@
 import numpy as np
 from forte2.lib import dsrg_utils
-from .dsrg_common import einsum
+from .dsrg_common import ZeroTensor
 
 compute_t1_block = dsrg_utils.compute_T1_block
 compute_t2_block = dsrg_utils.compute_T2_block
@@ -73,8 +73,8 @@ def degno_active_sf(e_dsrg, hbar1, hbar2, gamma1, lambda2):
         including the bare two-electron contribution.
     gamma1 : np.ndarray
         The 1-RDM of the reference in the active space.
-    lambda2 : np.ndarray or None
-        The 2-body cumulant of the reference in the active space, or None when omitted.
+    lambda2 : np.ndarray or ZeroTensor
+        The active-space two-body cumulant, or ZeroTensor when omitted.
 
     Returns
     -------
@@ -88,7 +88,8 @@ def degno_active_sf(e_dsrg, hbar1, hbar2, gamma1, lambda2):
     hbar0 = e_dsrg
     hbar0 -= np.einsum("vu,vu->", hbar1, gamma1, optimize=True)
     hbar0 += 0.25 * np.einsum("uv,vyux,xy->", gamma1, hbar2_temp, gamma1, optimize=True)
-    hbar0 -= 0.5 * einsum("xyuv,uvxy->", hbar2, lambda2)
+    if not isinstance(lambda2, ZeroTensor):
+        hbar0 -= 0.5 * np.einsum("xyuv,uvxy->", hbar2, lambda2, optimize=True)
 
     hbar1_degno = hbar1 - 0.5 * np.einsum(
         "uxvy,yx->uv", hbar2_temp, gamma1, optimize=True

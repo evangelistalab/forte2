@@ -5,7 +5,7 @@ import numpy as np
 
 from forte2.ci.ci_utils import make_2cumulant_sf
 from .dsrg_base import DSRGBase
-from .dsrg_common import _DSRGHelper, einsum
+from .dsrg_common import ZeroTensor, _DSRGHelper
 from .utils import (
     cas_energy_given_RDMs,
     compute_t1_block,
@@ -48,7 +48,7 @@ class SADSRGBase(DSRGBase):
                 self.ci_solver.make_average_cumulant(3),
             )
         if self.cumulant_approximation == "1-qdsrg":
-            return np.diag(g1.diagonal()), None, None
+            return np.diag(g1.diagonal()), ZeroTensor(), ZeroTensor()
 
         l2 = make_2cumulant_sf(g1, g2)
         p, q = np.indices(g1.shape)
@@ -60,7 +60,7 @@ class SADSRGBase(DSRGBase):
         # (direct - exchange) / 3. At p == q the direct element takes precedence.
         projected[p, q, q, p] = (exchange - direct) / 3
         projected[p, q, p, q] = direct
-        return g1, projected, None
+        return g1, projected, ZeroTensor()
 
     def get_integrals(self):
         """The reference energy, Fock blocks, orbital energies and cumulants.
@@ -91,13 +91,17 @@ class SADSRGBase(DSRGBase):
             2 * np.eye(cumulants["gamma1"].shape[0]) - cumulants["gamma1"]
         )
         # An omitted cumulant stays omitted under a change of basis.
-        cumulants["lambda2"] = einsum(
-            "ip,jq,ijkl,kr,ls->pqrs", U, U, l2, U.conj(), U.conj(), zero=None
-        )
-        cumulants["lambda3"] = einsum(
-            "ip,jq,kr,ijklmn,ls,mt,nu->pqrstu",
-            U, U, U, l3, U.conj(), U.conj(), U.conj(), zero=None
-        )
+        if not isinstance(l2, ZeroTensor):
+            l2 = np.einsum(
+                "ip,jq,ijkl,kr,ls->pqrs", U, U, l2, U.conj(), U.conj(), optimize=True
+            )
+        if not isinstance(l3, ZeroTensor):
+            l3 = np.einsum(
+                "ip,jq,kr,ijklmn,ls,mt,nu->pqrstu",
+                U, U, U, l3, U.conj(), U.conj(), U.conj(), optimize=True
+            )
+        cumulants["lambda2"] = l2
+        cumulants["lambda3"] = l3
 
         _sl = self._space_slices
         ints = dict()

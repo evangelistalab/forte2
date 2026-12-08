@@ -1,14 +1,18 @@
 import numpy as np
 
 
-def einsum(subscripts, *operands, zero=0.0):
-    """Contract DSRG tensors, treating an omitted cumulant (None) as zero.
+class ZeroTensor:
+    """A cumulant set to zero by the approximation, with no allocated array."""
 
-    Additive terms use scalar zero, which broadcasts to the accumulator.
-    Orbital rotations pass zero=None to preserve the omitted tensor.
-    """
+    __slots__ = ()
+
+
+def einsum(subscripts, *operands):
+    """Return the additive contribution of a DSRG contraction."""
     if any(operand is None for operand in operands):
-        return zero
+        raise TypeError("Unexpected None operand in a DSRG contraction.")
+    if any(isinstance(operand, ZeroTensor) for operand in operands):
+        return 0.0
     return np.einsum(subscripts, *operands, optimize=True)
 
 
