@@ -88,12 +88,11 @@ def test_mrpt2_n2_sa_nonrel():
     )
     mc = MCOptimizer(ci_solver)(avas)
 
-    # without relaxation, so the CI solver stays bare for the relaxed run below
-    fixed = RelDSRG_MRPT2(flow_param=0.5, save_hbar=True)(mc)
-    fixed.run()
-
     dsrg = RelDSRG_MRPT2(flow_param=0.5, relax_reference="once")(mc)
     dsrg.run()
+    # relaxation leaves the reference untouched, so this sees the same one
+    fixed = RelDSRG_MRPT2(flow_param=0.5, save_hbar=True)(mc)
+    fixed.run()
     assert fixed.hbar.hbar0 == approx_vtight(dsrg.hbar.hbar0)
     assert fixed.hbar.hbar1 == approx_vtight(dsrg.hbar.hbar1)
     assert fixed.hbar.hbar2 == approx_vtight(dsrg.hbar.hbar2)
