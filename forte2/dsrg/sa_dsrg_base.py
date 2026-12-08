@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .dsrg_base import DSRGBase
+from .dsrg_base import DSRGBase, DSRGHbar
 from .dsrg_common import _DSRGHelper
 from .utils import (
     cas_energy_given_RDMs,
@@ -204,16 +204,15 @@ class SADSRGBase(DSRGBase):
         _hbar2 = self.hbar2 + np.einsum("ijab->abij", self.hbar2)
         _hbar2 += self.ints["V"]["aaaa"]
 
-        self._hbar0, _hbar1 = degno_active_sf(
-            self.E_dsrg,
+        hbar0, _hbar1 = degno_active_sf(
+            self._E_dsrg_bare,
             _hbar1,
             _hbar2,
             self.cumulants["gamma1"],
             self.cumulants["lambda2"],
         )
-        self._hbar1_canon, self._hbar2_canon = rotate_active_ints(
-            _hbar1, _hbar2, self.Uactv
-        )
+        hbar1, hbar2 = rotate_active_ints(_hbar1, _hbar2, self.Uactv)
+        self.hbar = DSRGHbar(self._E_dsrg_bare, hbar0, hbar1, hbar2)
 
     def do_reference_relaxation(self):
         self._build_hbar()
@@ -222,7 +221,7 @@ class SADSRGBase(DSRGBase):
         for key in ("F", "F0", "V", "B"):
             self.ints.pop(key)
 
-        self.ci_solver.set_ints(self._hbar0, self._hbar1_canon, self._hbar2_canon)
+        self.ci_solver.set_ints(self.hbar.hbar0, self.hbar.hbar1, self.hbar.hbar2)
         self.ci_solver.run()
         e_relaxed = self.ci_solver.compute_average_energy()
         self.relax_eigvals = self.ci_solver.evals_flat.copy()

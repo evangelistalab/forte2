@@ -28,6 +28,8 @@ class DSRG_MRPT2(SADSRGBase):
         The maximum number of reference relaxation iterations.
     relax_tol : float, optional, default=1e-6
         The convergence tolerance for reference relaxation (in Hartree).
+    save_hbar : bool, optional, default=False
+        Build ``hbar`` even without reference relaxation.
 
     Attributes
     ----------
@@ -42,6 +44,9 @@ class DSRG_MRPT2(SADSRGBase):
         The eigenvalues of the relaxed CI Hamiltonian.
     relax_eigvals_history : NDArray
         The history of eigenvalues of the relaxed CI Hamiltonian during relaxation.
+    hbar : DSRGHbar | None
+        The energy and active-space effective Hamiltonian, set after reference
+        relaxation or with ``save_hbar``.
 
     References
     ----------

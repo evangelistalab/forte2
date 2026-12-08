@@ -10,6 +10,32 @@ from forte2.orbitals import Semicanonicalizer
 from forte2.ci.ci_utils import pretty_print_ci_summary
 
 
+@dataclass(frozen=True)
+class DSRGHbar:
+    """A DSRG energy and its de-normal-ordered active-space effective Hamiltonian.
+
+    The one- and two-body terms are in the active basis of the reference's CI
+    solver, so terms from DSRG calculations on the same reference can be
+    combined.
+
+    Attributes
+    ----------
+    e_dsrg : float
+        The DSRG energy with the reference the Hamiltonian was built on.
+    hbar0 : float
+        The scalar term.
+    hbar1 : NDArray
+        The one-body term.
+    hbar2 : NDArray
+        The two-body term.
+    """
+
+    e_dsrg: float
+    hbar0: float
+    hbar1: NDArray
+    hbar2: NDArray
+
+
 @dataclass
 class DSRGBase(Method):
     """Base class for DSRG methods."""
@@ -25,11 +51,15 @@ class DSRGBase(Method):
     frozen_core_orbitals: int | list[int] = None
     frozen_virtual_orbitals: int | list[int] = None
 
+    # Build the active-space effective Hamiltonian even without reference relaxation
+    save_hbar: bool = False
+
     # Non-init attributes
     converged: bool = field(init=False, default=False)
-    _hbar0: float | None = field(init=False, default=None)
-    _hbar1_canon: NDArray | None = field(init=False, default=None)
-    _hbar2_canon: NDArray | None = field(init=False, default=None)
+    # The DSRG energy of the last solve
+    _E_dsrg_bare: float | None = field(init=False, default=None)
+    # The energy and effective Hamiltonian, set by _build_hbar
+    hbar: DSRGHbar | None = field(init=False, default=None)
 
     def __call__(self, parent_method):
         self._register_parent_method(parent_method)
@@ -71,6 +101,7 @@ class DSRGBase(Method):
         # [Edsrg(fixed_reference), Edsrg(relaxed_reference), Eref]
         self.relax_energies = np.zeros((self.nrelax + 1, 3))
         self.relax_eigvals_history = []
+        self.hbar = None
 
         if not self.parent_method.executed:
             self.parent_method.run()
@@ -128,15 +159,23 @@ class DSRGBase(Method):
         self.fock_builder = self.system.fock_builder
         self.ints, self.cumulants = self.get_integrals()
 
+    def _solve(self, form_hbar):
+        """Solve, and build the effective Hamiltonian if save_hbar is set."""
+        e_dsrg = self.solve_dsrg(form_hbar)
+        if abs(e_dsrg.imag) > 1e-12:
+            logger.log_warning(
+                f"DSRG energy has a significant imaginary component: {e_dsrg.imag}"
+            )
+        self._E_dsrg_bare = e_dsrg
+        if self.save_hbar:
+            self._build_hbar()
+        return e_dsrg
+
     def run(self):
         self._startup()
-        form_hbar = self.nrelax > 0
+        form_hbar = self.nrelax > 0 or self.save_hbar
 
-        self.E_dsrg = self.solve_dsrg(form_hbar)
-        if abs(self.E_dsrg.imag) > 1e-12:
-            logger.log_warning(
-                f"DSRG energy has a significant imaginary component: {self.E_dsrg.imag}"
-            )
+        self.E_dsrg = self._solve(form_hbar)
 
         self.relax_energies[0, 0] = self.E_dsrg.real
         # self.ints["E"] is <Psi_current| bare H |Psi_current>
@@ -177,11 +216,7 @@ class DSRGBase(Method):
                 break
 
             self.ints, self.cumulants = self.get_integrals()
-            self.E_dsrg = self.solve_dsrg(form_hbar=form_hbar)
-            if abs(self.E_dsrg.imag) > 1e-12:
-                logger.log_warning(
-                    f"DSRG energy has a significant imaginary component: {self.E_dsrg.imag}"
-                )
+            self.E_dsrg = self._solve(form_hbar)
             self.E = self.E_dsrg
         else:
             if self.nrelax > 0:
@@ -233,24 +268,5 @@ class DSRGBase(Method):
     @abstractmethod
     def get_integrals(self): ...
 
-    @property
-    def hbar0(self):
-        if self._hbar0 is None:
-            raise RuntimeError("hbar0 is only available after reference relaxation!")
-        return self._hbar0
-
-    @property
-    def hbar1_canon(self):
-        if self._hbar1_canon is None:
-            raise RuntimeError(
-                "hbar1_canon is only available after reference relaxation!"
-            )
-        return self._hbar1_canon
-
-    @property
-    def hbar2_canon(self):
-        if self._hbar2_canon is None:
-            raise RuntimeError(
-                "hbar2_canon is only available after reference relaxation!"
-            )
-        return self._hbar2_canon
+    @abstractmethod
+    def _build_hbar(self): ...

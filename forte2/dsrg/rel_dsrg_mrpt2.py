@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .dsrg_base import DSRGBase
+from .dsrg_base import DSRGBase, DSRGHbar
 from .utils import (
     antisymmetrize_2body,
     cas_energy_given_RDMs,
@@ -35,6 +35,8 @@ class RelDSRG_MRPT2(DSRGBase):
         The maximum number of reference relaxation iterations.
     relax_tol : float, optional, default=1e-6
         The convergence tolerance for reference relaxation (in Hartree).
+    save_hbar : bool, optional, default=False
+        Build ``hbar`` even without reference relaxation.
 
     Attributes
     ----------
@@ -49,6 +51,10 @@ class RelDSRG_MRPT2(DSRGBase):
         The eigenvalues of the relaxed CI Hamiltonian.
     relax_eigvals_history : NDArray
         The history of eigenvalues of the relaxed CI Hamiltonian during relaxation.
+    hbar : DSRGHbar | None
+        The energy and active-space effective Hamiltonian, set after reference
+        relaxation or with ``save_hbar``.
+        The two-body term is halved, as the two-component CI solver expects.
 
     References
     ----------
@@ -206,7 +212,7 @@ class RelDSRG_MRPT2(DSRGBase):
         E += self.ints["E"]
         return E
 
-    def do_reference_relaxation(self):
+    def _build_hbar(self):
         _hbar2 = self.ints["V"]["aaaa"].copy()
         _C2 = 0.5 * self._compute_Hbar_aaaa()
         # 0.5*[H, T-T+] = 0.5*([H, T] + [H, T]+)
@@ -218,7 +224,7 @@ class RelDSRG_MRPT2(DSRGBase):
         _hbar1 += _C1 + _C1.conj().T
 
         # see eq 29 of Ann. Rev. Phys. Chem.
-        self._hbar0 = (
+        hbar0 = (
             -np.einsum("uv,uv->", _hbar1, self.cumulants["gamma1"])
             - 0.25 * np.einsum("uvxy,uvxy->", _hbar2, self.cumulants["lambda2"])
             + 0.5
@@ -228,14 +234,14 @@ class RelDSRG_MRPT2(DSRGBase):
                 self.cumulants["gamma1"],
                 self.cumulants["gamma1"],
             )
-        ) + self.E_dsrg
+        ) + self._E_dsrg_bare
 
         _hbar1 -= np.einsum("uxvy,xy->uv", _hbar2, self.cumulants["gamma1"])
 
-        self._hbar1_canon = np.einsum(
+        hbar1 = np.einsum(
             "ip,pq,jq->ij", self.Uactv, _hbar1, self.Uactv.conj(), optimize=True
         )
-        self._hbar2_canon = np.einsum(
+        hbar2 = np.einsum(
             "ip,jq,pqrs,kr,ls->ijkl",
             self.Uactv,
             self.Uactv,
@@ -245,10 +251,14 @@ class RelDSRG_MRPT2(DSRGBase):
             optimize=True,
         )
 
-        # self._hbar2_canon is already antisymmetric (<pq||rs>),
+        # hbar2 is already antisymmetric (<pq||rs>),
         # the CI solver antisymmetrizes it again, doubling it, hence the 0.5
-        self._hbar2_canon *= 0.5
-        self.ci_solver.set_ints(self._hbar0, self._hbar1_canon, self._hbar2_canon)
+        hbar2 *= 0.5
+        self.hbar = DSRGHbar(self._E_dsrg_bare, hbar0, hbar1, hbar2)
+
+    def do_reference_relaxation(self):
+        self._build_hbar()
+        self.ci_solver.set_ints(self.hbar.hbar0, self.hbar.hbar1, self.hbar.hbar2)
         self.ci_solver.run()
         e_relaxed = self.ci_solver.compute_average_energy()
         self.relax_eigvals = self.ci_solver.evals_flat.copy()
