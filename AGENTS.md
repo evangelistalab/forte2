@@ -75,7 +75,7 @@ hook on the *solver*, since that is what knows its own quantities: `_print_energ
 CI prints variational and PT2-corrected tables, keyed off the `_energy_summary_label` class
 attribute) and `_transition_property_energies`.
 
-Keeping these apart is what lets a downstream method re-invoke `parent.ci_solver.run()` in a loop —
+Keeping these apart is what lets a downstream method re-invoke a solver's `run()` in a loop —
 MCSCF macro-iterations, DSRG reference relaxation — without re-running the finishing logic. A
 downstream method takes a *driver* as its parent (DSRG asserts this) and reaches the solver through
 `.ci_solver`. **A driver is not a solver**: it forwards the four RDM accessors (`make_rdm`,
@@ -91,7 +91,9 @@ Two chain-specific behaviors to watch:
 - **DSRG consumes a reference, not a basis.** `DSRGBase` takes the active-space integral triple
   `E` (frozen-core energy), `H` (one-electron), `V` (antisymmetrized two-electron) plus cumulants
   from `parent.ci_solver`, and semicanonicalizes internally in `get_integrals()`, so it imposes no
-  `final_orbitals` requirement on its parent.
+  `final_orbitals` requirement on its parent. Reference relaxation runs on a `fresh_copy` of that
+  solver, bound to the same parent, so the parent's solver keeps the bare Hamiltonian and the
+  reference states.
 
 Relativistic (two-component) variants are subclasses that set `dtype = complex` and
 `two_component = True` (e.g. `RelActiveSpaceSolver`, `RelCISolver`); non-rel uses `float`.
