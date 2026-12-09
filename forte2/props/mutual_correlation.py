@@ -412,7 +412,7 @@ class MutualCorrelationEnergyAnalysis:
 
         if max_order >= 1:
             for i in range(n):
-                self.E1[(i,)] = onefrag_correlation_energy_enumerated(
+                self.E1[(i,)] = onefrag_correlation_energy(
                     self.ci,
                     self.fragments[i],
                     core_orbitals=self.core_orbitals,
@@ -424,7 +424,7 @@ class MutualCorrelationEnergyAnalysis:
 
         if max_order >= 2:
             for i, j in combinations(range(n), 2):
-                self.E2[(i, j)] = twofrag_correlation_energy_enumerated(
+                self.E2[(i, j)] = twofrag_correlation_energy(
                     self.ci,
                     self.fragments[i],
                     self.fragments[j],
@@ -437,7 +437,7 @@ class MutualCorrelationEnergyAnalysis:
 
         if max_order >= 3:
             for i, j, k in combinations(range(n), 3):
-                self.E3[(i, j, k)] = threefrag_correlation_energy_enumerated(
+                self.E3[(i, j, k)] = threefrag_correlation_energy(
                     self.ci,
                     self.fragments[i],
                     self.fragments[j],
@@ -451,7 +451,7 @@ class MutualCorrelationEnergyAnalysis:
 
         if max_order >= 4:
             for i, j, k, l in combinations(range(n), 4):
-                self.E4[(i, j, k, l)] = fourfrag_correlation_energy_enumerated(
+                self.E4[(i, j, k, l)] = fourfrag_correlation_energy(
                     self.ci,
                     self.fragments[i],
                     self.fragments[j],
@@ -602,7 +602,7 @@ def _spin_summed_2cumulant(ci, root=0, sub_solver_index=0):
 
     return gamma1, gamma2, spin_summed_2cumulant
 
-def fragment_correlation_energy_enumerated(
+def fragment_correlation_energy(
     ci,
     *orbital_fragments,
     body_order=None,
@@ -679,10 +679,10 @@ def fragment_correlation_energy_enumerated(
 
     return e2
 
-def onefrag_correlation_energy_enumerated(
+def onefrag_correlation_energy(
     ci, A_orbs, core_orbitals=None, root=0, **kwargs
 ):
-    return fragment_correlation_energy_enumerated(
+    return fragment_correlation_energy(
         ci,
         A_orbs,
         body_order=1,
@@ -691,10 +691,10 @@ def onefrag_correlation_energy_enumerated(
         **kwargs,
     )
 
-def twofrag_correlation_energy_enumerated(
+def twofrag_correlation_energy(
     ci, A_orbs, B_orbs, core_orbitals=None, root=0, **kwargs
 ):
-    return fragment_correlation_energy_enumerated(
+    return fragment_correlation_energy(
         ci,
         A_orbs,
         B_orbs,
@@ -704,10 +704,10 @@ def twofrag_correlation_energy_enumerated(
         **kwargs,
     )
 
-def threefrag_correlation_energy_enumerated(
+def threefrag_correlation_energy(
     ci, A_orbs, B_orbs, C_orbs, core_orbitals=None, root=0, **kwargs
 ):
-    return fragment_correlation_energy_enumerated(
+    return fragment_correlation_energy(
         ci,
         A_orbs,
         B_orbs,
@@ -718,10 +718,10 @@ def threefrag_correlation_energy_enumerated(
         **kwargs,
     )
 
-def fourfrag_correlation_energy_enumerated(
+def fourfrag_correlation_energy(
     ci, A_orbs, B_orbs, C_orbs, D_orbs, core_orbitals=None, root=0, **kwargs
 ):
-    return fragment_correlation_energy_enumerated(
+    return fragment_correlation_energy(
         ci,
         A_orbs,
         B_orbs,

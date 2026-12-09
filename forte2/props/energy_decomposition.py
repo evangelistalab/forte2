@@ -36,7 +36,7 @@ def _spin_dependent_rdms(ci, root=0):
 
     return a1, b1, aa2, ab2, bb2
 
-def fragment_correlation_energy_enumerated(
+def fragment_decomposition_energy(
     ci,
     *orbital_fragments,
     body_order=None,
@@ -98,8 +98,8 @@ def fragment_correlation_energy_enumerated(
 
     return e1 + e2
 
-def onefrag_correlation_energy_enumerated(ci, A_orbs, core_orbitals=(), root=0):
-    return fragment_correlation_energy_enumerated(
+def onefrag_decomposition_energy(ci, A_orbs, core_orbitals=(), root=0):
+    return fragment_decomposition_energy(
         ci,
         A_orbs,
         body_order=1,
@@ -107,8 +107,8 @@ def onefrag_correlation_energy_enumerated(ci, A_orbs, core_orbitals=(), root=0):
         root=root,
     )
 
-def twofrag_correlation_energy_enumerated(ci, A_orbs, B_orbs, core_orbitals=(), root=0):
-    return fragment_correlation_energy_enumerated(
+def twofrag_decomposition_energy(ci, A_orbs, B_orbs, core_orbitals=(), root=0):
+    return fragment_decomposition_energy(
         ci,
         A_orbs,
         B_orbs,
@@ -117,8 +117,8 @@ def twofrag_correlation_energy_enumerated(ci, A_orbs, B_orbs, core_orbitals=(), 
         root=root,
     )
 
-def threefrag_correlation_energy_enumerated(ci, A_orbs, B_orbs, C_orbs, core_orbitals=(), root=0):
-    return fragment_correlation_energy_enumerated(
+def threefrag_decomposition_energy(ci, A_orbs, B_orbs, C_orbs, core_orbitals=(), root=0):
+    return fragment_decomposition_energy(
         ci,
         A_orbs,
         B_orbs,
@@ -128,8 +128,8 @@ def threefrag_correlation_energy_enumerated(ci, A_orbs, B_orbs, C_orbs, core_orb
         root=root,
     )
 
-def fourfrag_correlation_energy_enumerated(ci, A_orbs, B_orbs, C_orbs, D_orbs, core_orbitals=(), root=0):
-    return fragment_correlation_energy_enumerated(
+def fourfrag_decomposition_energy(ci, A_orbs, B_orbs, C_orbs, D_orbs, core_orbitals=(), root=0):
+    return fragment_decomposition_energy(
         ci,
         A_orbs,
         B_orbs,
@@ -172,7 +172,7 @@ def fragment_decomposition_energy_enumerated(
     for order in range(1, min(max_body_order, len(fragments), 4) + 1):
         order_total = 0.0
         for combo in combinations(range(len(fragments)), order):
-            value = fragment_correlation_energy_enumerated(
+            value = fragment_decomposition_energy(
                 ci,
                 *(fragments[i] for i in combo),
                 body_order=order,
