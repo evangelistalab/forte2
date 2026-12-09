@@ -34,7 +34,18 @@ def test_localizer_water_rhf():
     assert bonds[1:].max(axis=0) == approx_abs([0.336427, 0.336427], 1e-6)
 
 
-def test_localizer_acrylic_acid():
+@pytest.mark.parametrize(
+    "charges, exponent, objective",
+    [
+        # Obtained with PySCF 2.15
+        ("iao", 4, 10.11995769),
+        ("iao", 2, 13.93384358),
+        # PySCF lo.PM, pop_method="lowdin", restore_ao_character patched to identity
+        ("lowdin", 2, 12.19719292),
+        ("mulliken", 2, 14.10708721),
+    ],
+)
+def test_localizer_acrylic_acid(charges, exponent, objective):
     # geometry from http://www.iboview.org/bin/ibo-ref.20141030.tar.bz2
     xyz = """
     C                 1.9750101       -0.0359056        0.0000000
@@ -49,16 +60,34 @@ def test_localizer_acrylic_acid():
     """
     system = System(xyz=xyz, basis_set="cc-pVTZ", auxiliary_basis_set="cc-pVTZ-JKFIT")
     rhf = RHF(charge=0, e_tol=1e-12)(system)
-    loc = Localizer()(rhf)
+    loc = Localizer(charges=charges, exponent=exponent)(rhf)
     loc.run()
 
-    C_occ = loc.mos.C[0][:, : rhf.ndocc]
+    n = rhf.ndocc
+    C_occ = loc.mos.C[0][:, :n]
     E = np.einsum("pq,pq->", C_occ @ C_occ.T, rhf.F[0] + system.ints_hcore())
     assert E + system.nuclear_repulsion == approx(rhf.E)
+    # the maximized objective, sum_A sum_i (Q^A_ii)^p
+    assert np.sum(loc.populations[0] ** exponent) == approx(objective)
 
-    # the atoms holding more than 0.15 of each IBO reproduce the Lewis structure
-    centers = [tuple(np.flatnonzero(pop > 0.15)) for pop in loc.populations[0].T]
+    # localizing again should give identity -> fix point found
+    again = Localizer(charges=charges, exponent=exponent)(loc)
+    again.run()
+    assert np.allclose(again.U, np.eye(again.U.shape[0]))
+
+    # a random rotation of the occupied orbitals localizes to the same maximum
+    Q0, _ = np.linalg.qr(np.random.default_rng(7).standard_normal((n, n)))
+    rhf.mos.C[0][:, :n] = rhf.mos.C[0][:, :n] @ Q0
+    rotated = Localizer(charges=charges, exponent=exponent)(rhf)
+    rotated.run()
+    assert np.sum(rotated.populations[0] ** exponent) == approx(objective)
+
+    # the atoms holding more than 0.2 of each orbital reproduce the Lewis structure
+    # loc.populations has shape (nblocks, natoms, nmos)
+    centers = [tuple(np.flatnonzero(p > 0.2)) for p in loc.populations[0].T]
+    # carbons have one core each, oxygens have one core and two lps each
     cores_and_lone_pairs = [(0,), (1,), (2,), (3,), (3,), (3,), (4,), (4,), (4,)]
+    # C=C double bond, C-C single bond, C=O double bond, C-O single bond
     heavy_atom_bonds = [(0, 1), (0, 1), (1, 2), (2, 3), (2, 3), (2, 4)]
     bonds_to_h = [(0, 5), (0, 6), (1, 7), (4, 8)]
     assert sorted(centers) == sorted(
@@ -108,6 +137,12 @@ def test_localizer_h4_chain():
     with pytest.raises(ValueError, match="don't represent"):
         virtual.run()
 
+    # Lowdin charges localize virtual orbitals, here one on each H
+    lowdin = Localizer(charges="lowdin", orbitals=[4, 5, 6, 7])(avas)
+    lowdin.run()
+    assert sorted(lowdin.populations[0].argmax(axis=0)) == [0, 1, 2, 3]
+    assert lowdin.populations[0].max(axis=0).min() > 0.9
+
     # without an MO space, the doubly and singly occupied orbitals are localized separately
     occupied = Localizer()(rohf)
     occupied.run()
@@ -118,6 +153,32 @@ def test_localizer_h4_chain():
     mixed = Localizer(orbitals=[0, 1, 2])(rohf)
     mixed.run()
     assert mixed.mos.occupations is None
+
+
+def test_localizer_stationary_starts():
+    # the triplet's orbitals spread evenly over both atoms, a zero-gradient minimum
+    system = System(
+        xyz="H 0 0 0\nH 0 0 0.74",
+        basis_set="cc-pvdz",
+        auxiliary_basis_set="cc-pvtz-jkfit",
+        symmetry=False,
+    )
+    rohf = ROHF(charge=0, ms=1.0)(system)
+    loc = Localizer()(rohf)
+    loc.run()
+    assert loc.populations[0].max(axis=0) == approx([1.0, 1.0])
+
+    # an atom's orbitals are localized already, so nothing rotates
+    system = System(
+        xyz="N 0 0 0",
+        basis_set="cc-pvdz",
+        auxiliary_basis_set="cc-pvtz-jkfit",
+        symmetry=False,
+    )
+    rohf = ROHF(charge=0, ms=1.5)(system)
+    loc = Localizer()(rohf)
+    loc.run()
+    assert np.array_equal(loc.U, np.eye(loc.mos.nmo))
 
 
 def test_localizer_rejects_symmetry_and_bad_orbitals():
@@ -135,3 +196,7 @@ def test_localizer_rejects_symmetry_and_bad_orbitals():
         Localizer(orbitals=[[0, 1], [1, 2]])
     with pytest.raises(ValueError, match="list of MO indices"):
         Localizer(orbitals=[0, [1, 2]])
+    with pytest.raises(ValueError, match="charges"):
+        Localizer(charges="boys")
+    with pytest.raises(ValueError, match="exponent"):
+        Localizer(exponent=3)
