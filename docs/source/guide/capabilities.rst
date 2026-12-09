@@ -42,7 +42,7 @@ Here is a (non-exhaustive) list of the current capabilities of Forte2:
   * Non-relativistic DSRG-MRPT2 with reference relaxation and state-averaging [8]_
   * Non-relativistic DSRG-MRPT3 with reference relaxation and state-averaging [12]_
   * Two-component relativistic DSRG-MRPT2 with reference relaxation and state-averaging [13]_
-  * Non-relativistic (Q)DSRG with cumulant truncation for quantum-ready effective Hamiltonians [14]_
+  * Non-relativistic (Q)DSRG with cumulant truncation for quantum-ready effective Hamiltonians [15]_
   
 * Nuclear gradients and geometry optimization (see :doc:`gradients`)
 
