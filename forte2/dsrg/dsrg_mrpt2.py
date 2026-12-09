@@ -35,8 +35,9 @@ class DSRG_MRPT2(SADSRGBase):
         retains the full one-body density and pair-diagonal spin-orbital
         two-body cumulant elements with their exchange partners. Both projections
         use the reference active orbitals before semicanonicalization and omit
-        the three-body cumulant. The bare reference energy and generalized Fock
-        matrix use the original state-averaged RDMs.
+        the three-body cumulant. The generalized Fock matrix uses the retained
+        one-body density. The bare reference energy uses this density and the
+        two-body density reconstructed from the retained cumulants.
 
     Attributes
     ----------
@@ -62,6 +63,8 @@ class DSRG_MRPT2(SADSRGBase):
               J. Chem. Phys. 2016, 144, 204111.
     .. [4] C. Li and F. A. Evangelista, "Driven similarity renormalization group for excited states: A state-averaged perturbation theory",
            J. Chem. Phys. 2018, 148, 124106.
+    .. [5] R. Huang, C. Li, and F. A. Evangelista, "Leveraging small-scale quantum computers with unitarily downfolded Hamiltonians",
+           PRX Quantum 2023, 4, 020313.
     """
 
     def get_integrals(self):

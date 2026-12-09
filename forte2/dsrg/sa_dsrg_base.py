@@ -39,28 +39,38 @@ class SADSRGBase(DSRGBase):
                 f"{', '.join(get_args(CumulantApproximation))}."
             )
 
-    def _reference_cumulants(self, g1, g2):
-        """Project state-averaged cumulants in the reference active orbitals."""
+    def _reference_densities(self):
+        """Return mutually consistent RDMs and cumulants in the reference active orbitals."""
+        g1 = self.ci_solver.make_average_rdm(1)
         if self.cumulant_approximation == "full":
             return (
                 g1,
+                self.ci_solver.make_average_rdm(2),
                 self.ci_solver.make_average_cumulant(2),
                 self.ci_solver.make_average_cumulant(3),
             )
         if self.cumulant_approximation == "1-qdsrg":
-            return np.diag(g1.diagonal()), ZeroTensor(), ZeroTensor()
+            g1 = np.diag(g1.diagonal())
+            l2 = ZeroTensor()
+        else:
+            l2 = make_2cumulant_sf(g1, self.ci_solver.make_average_rdm(2))
+            p, q = np.indices(g1.shape)
+            direct = l2[p, q, p, q]
+            exchange = l2[p, q, q, p]
+            l2.fill(0)
+            # For distinct orbitals only same-spin pairs survive in the exchange
+            # element. In a spin-averaged multiplet their direct contribution is
+            # (direct - exchange) / 3. At p == q the direct element takes precedence.
+            l2[p, q, q, p] = (exchange - direct) / 3
+            l2[p, q, p, q] = direct
 
-        l2 = make_2cumulant_sf(g1, g2)
-        p, q = np.indices(g1.shape)
-        direct = l2[p, q, p, q]
-        exchange = l2[p, q, q, p]
-        projected = np.zeros_like(l2)
-        # For distinct orbitals only same-spin pairs survive in the exchange
-        # element. In a spin-averaged multiplet their direct contribution is
-        # (direct - exchange) / 3. At p == q the direct element takes precedence.
-        projected[p, q, q, p] = (exchange - direct) / 3
-        projected[p, q, p, q] = direct
-        return g1, projected, ZeroTensor()
+        # Invert make_2cumulant_sf using the retained densities. Normal ordering
+        # and its inverse must describe the same bare active Hamiltonian.
+        product = np.einsum("pr,qs->pqrs", g1, g1)
+        g2 = product - 0.5 * product.swapaxes(2, 3)
+        if not isinstance(l2, ZeroTensor):
+            g2 += l2
+        return g1, g2, l2, ZeroTensor()
 
     def get_integrals(self):
         """The reference energy, Fock blocks, orbital energies and cumulants.
@@ -69,10 +79,8 @@ class SADSRGBase(DSRGBase):
         """
         self.dsrg_helper = _DSRGHelper(self)
 
-        g1 = self.ci_solver.make_average_rdm(1)
-        g2 = self.ci_solver.make_average_rdm(2)
-        l1, l2, l3 = self._reference_cumulants(g1, g2)
-        # self._C are the MCSCF canonical orbitals. We always use canonical orbitals to build the generalized Fock matrix.
+        g1, g2, l2, l3 = self._reference_densities()
+        # Build the generalized Fock matrix with the retained active 1-RDM.
         self.semicanonicalizer.semi_canonicalize(g1=g1, C_contig=self._C)
         # Freeze core orbitals by removing them from the semicanonicalized quantities
         # The energy contributions are accounted for in self.E_core_orig
@@ -85,7 +93,7 @@ class SADSRGBase(DSRGBase):
         U = self.Uactv
         cumulants = dict()
         cumulants["gamma1"] = np.einsum(
-            "ip,ij,jq->pq", U, l1, U.conj(), optimize=True
+            "ip,ij,jq->pq", U, g1, U.conj(), optimize=True
         )
         cumulants["eta1"] = (
             2 * np.eye(cumulants["gamma1"].shape[0]) - cumulants["gamma1"]

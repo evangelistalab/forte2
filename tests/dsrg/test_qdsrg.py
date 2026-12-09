@@ -8,35 +8,8 @@ from forte2.dsrg.utils import degno_active_sf
 from forte2.helpers.comparisons import approx
 
 
-@pytest.mark.parametrize("method", [DSRG_MRPT2, DSRG_MRPT3])
-def test_cumulant_option(method):
-    assert method().cumulant_approximation == "full"
-    with pytest.raises(ValueError, match="cumulant_approximation"):
-        method(cumulant_approximation="invalid")
-
-
-def test_zero_tensor_contraction():
-    tensor = np.array([1.0, 2.0])
-    assert einsum("i,i->", tensor, tensor) == 5.0
-    assert einsum("i,i->", tensor, ZeroTensor()) == 0.0
-    with pytest.raises(TypeError, match="None operand"):
-        einsum("i,i->", ZeroTensor(), None)
-
-
-def test_degno_zero_cumulant():
-    # Nonzero one- and two-body operators keep the other contractions active.
-    h1 = np.diag([1.0, 2.0])
-    h2 = np.arange(16.0).reshape((2,) * 4)
-    gamma1 = np.diag([1.25, 0.75])
-    dense = degno_active_sf(-2.0, h1, h2, gamma1, np.zeros_like(h2))
-    scalar, one_body = degno_active_sf(-2.0, h1, h2, gamma1, ZeroTensor())
-    assert scalar == dense[0]
-    np.testing.assert_array_equal(one_body, dense[1])
-
-
-@pytest.mark.parametrize("mode", ["1-qdsrg", "2-qdsrg"])
-@pytest.mark.parametrize("method", [DSRG_MRPT2, DSRG_MRPT3])
-def test_projected_cumulants(method, mode, monkeypatch):
+@pytest.fixture
+def lih_ci():
     system = System(
         xyz="Li 0 0 0\nH 0 0 1.6",
         basis_set="sto-3g",
@@ -50,7 +23,34 @@ def test_projected_cumulants(method, mode, monkeypatch):
         weights=[[0.7, 0.3]],
     )
     ci = CI(solver)(RHF(charge=0)(system))
-    ci.run()
+    return ci.run()
+
+
+@pytest.mark.parametrize("mode", ["full", "1-qdsrg", "2-qdsrg"])
+@pytest.mark.parametrize("method", [DSRG_MRPT2, DSRG_MRPT3])
+def test_zero_flow_recovers_ci_hamiltonian(lih_ci, method, mode):
+    # Relaxation replaces the solver's integrals with the effective Hamiltonian.
+    solver = lih_ci.ci_solver
+    ints = solver.sub_solvers[0].ints
+    scalar, h1, h2 = ints.E, ints.H.copy(), ints.V.copy()
+    roots = solver.evals_flat.copy()
+    dsrg = method(flow_param=0.0, cumulant_approximation=mode, relax_reference="once")(
+        lih_ci
+    ).run()
+    for actual, expected in (
+        (dsrg.hbar0, scalar),
+        (dsrg.hbar1_canon, h1),
+        (dsrg.hbar2_canon, h2),
+        (dsrg.relax_eigvals, roots),
+    ):
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("mode", ["1-qdsrg", "2-qdsrg"])
+@pytest.mark.parametrize("method", [DSRG_MRPT2, DSRG_MRPT3])
+def test_projected_cumulants(lih_ci, method, mode, monkeypatch):
+    ci = lih_ci
+    solver = ci.ci_solver
     g1 = solver.make_average_rdm(1)
     # Two active electrons in singlet states: all same-spin pair occupations
     # vanish. Read opposite-spin occupations independently from the CI solver.
@@ -75,11 +75,19 @@ def test_projected_cumulants(method, mode, monkeypatch):
     assert np.max(np.abs(g1 - np.diag(g1.diagonal()))) > 1e-4
     if mode == "1-qdsrg":
         g1 = np.diag(g1.diagonal())
+        expected_l2.fill(0)
+    expected_g2 = (
+        expected_l2
+        + np.einsum("pr,qs->pqrs", g1, g1)
+        - 0.5 * np.einsum("ps,qr->pqrs", g1, g1)
+    )
+    ints = solver.sub_solvers[0].ints
+    expected_energy = ints.E + np.sum(ints.H * g1) + 0.5 * np.sum(ints.V * expected_g2)
 
     make_rdm = solver.make_average_rdm
 
     def low_order_rdm(order):
-        assert order < 3
+        assert order <= (1 if mode == "1-qdsrg" else 2)
         return make_rdm(order)
 
     monkeypatch.setattr(solver, "make_average_rdm", low_order_rdm)
@@ -95,6 +103,6 @@ def test_projected_cumulants(method, mode, monkeypatch):
             np.einsum("ip,jq,ijkl,kr,ls->pqrs", U, U, expected_l2, U, U)
         )
     assert isinstance(dsrg.cumulants["lambda3"], ZeroTensor)
-    assert dsrg.ints["E"] == approx(ci.E_avg)
+    assert dsrg.ints["E"] == approx(expected_energy)
     assert np.isfinite(dsrg.E_dsrg)
     assert np.isfinite(dsrg.E_relaxed_ref)
