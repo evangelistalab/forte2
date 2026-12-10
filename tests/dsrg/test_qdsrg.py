@@ -1,10 +1,11 @@
 import numpy as np
 import pytest
 
-from forte2 import CI, CISolver, RHF, State, System
+from forte2 import AVAS, CI, CISolver, MCOptimizer, RHF, State, System
 from forte2.dsrg import DSRG_MRPT2, DSRG_MRPT3
 from forte2.dsrg.dsrg_common import ZeroTensor
 from forte2.helpers.comparisons import approx
+from forte2.symmetry.sym_utils import get_irrep_index
 
 
 def _singlet_ci(system):
@@ -124,13 +125,26 @@ def _check_2qdsrg(ci, dsrg):
     assert dsrg.ints["E"] == approx(_reference_energy(ci, g1, l2))
 
 
+def _check_2pqdsrg(ci, dsrg):
+    """The retained cumulants must reconstruct the full state-averaged CI 2-RDM."""
+    g1 = dsrg.cumulants["gamma1"]
+    product = np.einsum("pr,qs->pqrs", g1, g1)
+    g2 = dsrg.cumulants["lambda2"] + product - 0.5 * product.swapaxes(2, 3)
+
+    U = dsrg.Uactv
+    expected_g2 = np.einsum(
+        "ip,jq,ijkl,kr,ls->pqrs", U, U, ci.make_average_rdm(2), U, U, optimize=True
+    )
+    assert g2 == approx(expected_g2)
+
+
 @pytest.mark.parametrize("method", [DSRG_MRPT2, DSRG_MRPT3])
-@pytest.mark.parametrize("mode", ["full", "1-qdsrg", "2-qdsrg"])
+@pytest.mark.parametrize("mode", ["full", "1-qdsrg", "2-qdsrg", "2p-qdsrg"])
 def test_qdsrg_hf(method, mode):
     """Two singlet CAS(6,6) roots of HF/cc-pVTZ with weights 0.7 and 0.3.
 
-    Check the projected cumulants and reference energy for each QDSRG truncation.
-    At zero flow, all three cumulant modes must recover the bare CI Hamiltonian
+    Check the finite-flow densities for each QDSRG truncation.
+    At zero flow, all cumulant modes must recover the bare CI Hamiltonian
     and both root energies.
     """
     ci = _hf_reference()
@@ -138,6 +152,8 @@ def test_qdsrg_hf(method, mode):
         _check_1qdsrg(ci, method(cumulant_approximation=mode)(ci).run())
     elif mode == "2-qdsrg":
         _check_2qdsrg(ci, method(cumulant_approximation=mode)(ci).run())
+    elif mode == "2p-qdsrg":
+        _check_2pqdsrg(ci, method(cumulant_approximation=mode)(ci).run())
 
     dsrg = method(
         flow_param=0.0, cumulant_approximation=mode, relax_reference="once"
@@ -146,7 +162,7 @@ def test_qdsrg_hf(method, mode):
 
 
 @pytest.mark.parametrize("method", [DSRG_MRPT2, DSRG_MRPT3])
-@pytest.mark.parametrize("mode", ["full", "1-qdsrg", "2-qdsrg"])
+@pytest.mark.parametrize("mode", ["full", "1-qdsrg", "2-qdsrg", "2p-qdsrg"])
 def test_qdsrg_h2o(method, mode):
     """Two singlet CAS(6,6) roots of distorted water in cc-pVDZ.
 
@@ -159,8 +175,43 @@ def test_qdsrg_h2o(method, mode):
         _check_1qdsrg(ci, method(cumulant_approximation=mode)(ci).run())
     elif mode == "2-qdsrg":
         _check_2qdsrg(ci, method(cumulant_approximation=mode)(ci).run())
+    elif mode == "2p-qdsrg":
+        _check_2pqdsrg(ci, method(cumulant_approximation=mode)(ci).run())
 
     dsrg = method(
         flow_param=0.0, cumulant_approximation=mode, relax_reference="once"
     )(ci)
     _check_zero_flow(ci, dsrg)
+
+
+@pytest.mark.slow
+def test_2p_qdsrg_mrpt2_n2():
+    """Fixed-reference MRPT2 energies for the N₂ singlet Σg+ and triplet Σu+."""
+    cases = (
+        # equilibrium geometry in angstroms, multiplicity, D2h irrep, expected MRPT2 energy in hartree
+        (1.0995, 1, "Ag", -109.431124),
+        (1.2852, 3, "B1u", -109.219225),
+    )
+    for bond_length, multiplicity, irrep, expected_energy in cases:
+        system = System(
+            xyz=f"N 0 0 0\nN 0 0 {bond_length}",
+            unit="angstrom",
+            basis_set="cc-pVQZ",
+            cholesky_tei=True,
+            cholesky_tol=1e-10,
+            symmetry=True,
+        )
+        rhf = RHF(charge=0)(system)
+        avas = AVAS(subspace=["N(2s)", "N(2p)"], cas=(10, 8))(rhf)
+        state = State(
+            nel=14,
+            multiplicity=multiplicity,
+            ms=(multiplicity - 1) / 2,
+            symmetry=get_irrep_index(system.point_group, irrep),
+            symmetry_label=irrep,
+        )
+        mc = MCOptimizer(CISolver(states=state, nroots=1), maxiter=100)(avas)
+        pt = DSRG_MRPT2(
+            flow_param=1.0, cumulant_approximation="2p-qdsrg", relax_reference=False
+        )(mc).run()
+        np.testing.assert_allclose(pt.E_dsrg, expected_energy, rtol=0, atol=5e-7)

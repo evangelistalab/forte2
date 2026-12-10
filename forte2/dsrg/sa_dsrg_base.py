@@ -15,7 +15,7 @@ from .utils import (
     rotate_active_ints,
 )
 
-CumulantApproximation = Literal["full", "1-qdsrg", "2-qdsrg"]
+CumulantApproximation = Literal["full", "1-qdsrg", "2-qdsrg", "2p-qdsrg"]
 
 
 @dataclass
@@ -49,10 +49,13 @@ class SADSRGBase(DSRGBase):
                 self.ci_solver.make_average_cumulant(2),
                 self.ci_solver.make_average_cumulant(3),
             )
-        if self.cumulant_approximation == "1-qdsrg":
+        elif self.cumulant_approximation == "2p-qdsrg":
+            g2 = self.ci_solver.make_average_rdm(2)
+            return g1, g2, make_2cumulant_sf(g1, g2), ZeroTensor()
+        elif self.cumulant_approximation == "1-qdsrg":
             g1 = np.diag(g1.diagonal())
             l2 = ZeroTensor()
-        else:
+        else:  # 2-qdsrg
             l2 = make_2cumulant_sf(g1, self.ci_solver.make_average_rdm(2))
             p, q = np.indices(g1.shape)
             direct = l2[p, q, p, q]
