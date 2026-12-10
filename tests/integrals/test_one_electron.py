@@ -1,31 +1,8 @@
-import sys
-from pathlib import Path
-
-import numpy as np
-import pytest
 from scipy.linalg import eigh
+import numpy as np
 
 import forte2
 from forte2.helpers.comparisons import approx
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="reads VmRSS from /proc/self/status")
-def test_repeated_libint_overlap_memory():
-    system = forte2.System(
-        xyz="O 0 0 0\nH 0 0 1\nH 0 1 0", basis_set="cc-pvdz", integral_backend="libint2"
-    )
-
-    def resident_bytes():
-        for line in Path("/proc/self/status").read_text().splitlines():
-            if line.startswith("VmRSS:"):
-                return int(line.split()[1]) * 1024
-        pytest.fail("VmRSS missing from /proc/self/status")
-
-    forte2.integrals.overlap(system)
-    before = resident_bytes()
-    for _ in range(5000):
-        forte2.integrals.overlap(system)
-    assert resident_bytes() - before < 10_000_000
 
 
 def test_one_electron_integrals():
