@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -7,8 +11,64 @@ import forte2.integrals
 from forte2.data.atom_data import ANGSTROM_TO_BOHR
 from forte2.gradients import finite_difference
 from forte2.helpers.comparisons import approx_abs
+from forte2.system import build_basis
+from forte2.system.geom_utils import GeometryHelper
 
 rng = np.random.default_rng(seed=20240603)
+
+
+def _first_libint_call(case):
+    # Build the shells directly so system setup cannot warm libint's shared tables.
+    atoms = [(1, 1.5 * np.array(xyz)) for xyz in np.ndindex(2, 2, 2)]
+    geometry = GeometryHelper(atoms)
+    large = build_basis("cc-pvdz", geometry)
+    small = build_basis("sto-3g", geometry)
+    assert large.nshells == 24  # Three work items per thread at eight threads.
+
+    if case == "3c_sym":
+        return ints.coulomb_3c(large, small, small)
+    if case == "3c_nosym":
+        return ints.erf_coulomb_3c(large, small, large, 0.6)
+    if case == "3c_shell":
+        slices = [(0, large.nshells), (0, 1), (0, small.nshells)]
+        return ints.coulomb_3c_by_shell(large, small, small, slices)
+    if case == "3c_deriv":
+        weights = rng.standard_normal((large.size, small.size, small.size))
+        return ints.coulomb_3c_deriv(large, small, small, weights, atoms)
+    if case == "2c_deriv":
+        weights = rng.standard_normal((large.size, small.size))
+        return ints.coulomb_2c_deriv(large, small, weights, atoms)
+    if case == "opVop":
+        # This kernel partitions the second basis, which must have 24 shells.
+        return ints.coulomb_3c_opVop(small, large, small)
+    raise ValueError(case)
+
+
+@pytest.mark.parametrize(
+    "case", ["3c_sym", "3c_nosym", "3c_shell", "3c_deriv", "2c_deriv", "opVop"]
+)
+def test_first_threaded_libint_call(case, tmp_path):
+    """Exercise each threaded first call in a fresh process. The race is nondeterministic."""
+    results = []
+    for threads in (1, 8):
+        output = tmp_path / f"{threads}.npy"
+        run = subprocess.run(
+            [sys.executable, __file__, case, str(output)],
+            env={**os.environ, "FORTE_NUM_THREADS_OVERRIDE": str(threads)},
+            capture_output=True,
+            text=True,
+        )
+        if case == "opVop" and run.returncode == 77:
+            pytest.skip(
+                "This libint build does not provide three-center second derivatives"
+            )
+        assert run.returncode == 0, run.stdout + run.stderr
+        results.append(np.load(output))
+    serial, threaded = results
+    if case.endswith("_deriv"):
+        np.testing.assert_allclose(threaded, serial, rtol=1e-12, atol=0)
+    else:
+        np.testing.assert_array_equal(threaded.view(np.uint64), serial.view(np.uint64))
 
 
 def _make_system(xyz):
@@ -189,3 +249,16 @@ def test_coulomb_deriv_translation_invariance():
 
     assert np.linalg.norm(grad3.reshape(-1, 3).sum(axis=0)) < 1.0e-7
     assert np.linalg.norm(grad2.reshape(-1, 3).sum(axis=0)) < 1.0e-7
+
+
+if __name__ == "__main__":
+    case, output = sys.argv[1:]
+    try:
+        result = _first_libint_call(case)
+    except RuntimeError as exc:
+        if case == "opVop" and str(exc) == (
+            "Three-center second derivatives are not available in this Libint2 build."
+        ):
+            sys.exit(77)
+        raise
+    np.save(output, result)

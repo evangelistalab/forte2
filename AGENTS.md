@@ -153,6 +153,8 @@ cores), the process's CPU affinity mask, `OMP_NUM_THREADS`, `OMP_THREAD_LIMIT`, 
 `SLURM_CPUS_PER_TASK` (whichever are set). The effective count is printed once at `import forte2`
 
 Forte2 initializes libint once per process through `ensure_libint_initialized()` and never finalizes it.
+Libint engines used in a parallel region must be copies of a prototype built on the calling thread,
+because libint grows shared tables lazily and reads them without synchronization.
 
 ### Integrals
 All two-electron integrals are **density-fitted or Cholesky-decomposed** — there is no conventional

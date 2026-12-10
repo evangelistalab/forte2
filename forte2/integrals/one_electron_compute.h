@@ -7,9 +7,6 @@
 
 namespace forte2 {
 
-// Define a no-params struct to use as a template parameter
-struct NoParams {};
-
 template <libint2::Operator Op, std::size_t M, typename Params = NoParams>
 [[nodiscard]] auto compute_one_electron_multi(const Basis& basis1, const Basis& basis2,
                                               Params const& params = Params{})

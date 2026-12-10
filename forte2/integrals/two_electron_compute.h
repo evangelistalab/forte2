@@ -10,9 +10,6 @@
 
 namespace forte2 {
 
-// Define a no-params struct to use as a template parameter
-struct NoParams {};
-
 template <libint2::Operator Op, typename Params = NoParams>
 [[nodiscard]] auto compute_two_electron_4c_multi(const Basis& basis1, const Basis& basis2,
                                                  const Basis& basis3, const Basis& basis4,
@@ -128,14 +125,13 @@ template <libint2::Operator Op, typename Params = NoParams>
     auto ints = make_zeros<nb::numpy, double, 3>({nb1, nb2, nb3});
     auto data = ints.data();
 
+    const auto engine_prototype =
+        make_engine_prototype<Op>(max_nprim, max_l, 0, libint2::BraKet::xs_xx, params);
+
     /// This lambda function computes the integrals for a given range of shells
     /// in the first basis and fills the buffer.
     auto kernel_sym = [&](std::size_t s1_begin, std::size_t s1_end) {
-        libint2::Engine engine(Op, max_nprim, max_l);
-        engine.set(libint2::BraKet::xs_xx);
-        if constexpr (!std::is_same_v<Params, NoParams>) {
-            engine.set_params(params);
-        }
+        libint2::Engine engine(engine_prototype);
         const auto& results = engine.results();
 
         // Loop over the given range of shells in basis1
@@ -188,11 +184,7 @@ template <libint2::Operator Op, typename Params = NoParams>
     };
 
     auto kernel_nosym = [&](std::size_t s1_begin, std::size_t s1_end) {
-        libint2::Engine engine(Op, max_nprim, max_l);
-        engine.set(libint2::BraKet::xs_xx);
-        if constexpr (!std::is_same_v<Params, NoParams>) {
-            engine.set_params(params);
-        }
+        libint2::Engine engine(engine_prototype);
         const auto& results = engine.results();
 
         // Loop over the given range of shells in basis1
@@ -311,14 +303,13 @@ void compute_two_electron_3c_by_shell(
     const std::size_t nish = ish1 - ish0;
     const std::size_t njsh = jsh1 - jsh0;
 
+    const auto engine_prototype =
+        make_engine_prototype<Op>(max_nprim, max_l, 0, libint2::BraKet::xs_xx, params);
+
     /// This lambda function computes the integrals for a given range of shells
     /// in the first basis and fills the buffer.
     auto kernel = [&](std::size_t idx_begin, std::size_t idx_end) {
-        libint2::Engine engine(Op, max_nprim, max_l);
-        engine.set(libint2::BraKet::xs_xx);
-        if constexpr (!std::is_same_v<Params, NoParams>) {
-            engine.set_params(params);
-        }
+        libint2::Engine engine(engine_prototype);
         const auto& results = engine.results();
 
         // Loop over the given range of composite ij indices
