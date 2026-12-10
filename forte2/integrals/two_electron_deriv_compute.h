@@ -7,11 +7,10 @@
 #include <string>
 #include <vector>
 
-#include <libint2.hpp>
-
 #include "helpers/ndarray.h"
 #include "helpers/parallel.h"
 #include "integrals/basis.h"
+#include "integrals/libint_utils.h"
 #include "integrals/deriv_utils.h"
 
 namespace forte2 {
@@ -77,7 +76,7 @@ template <libint2::Operator Op, typename Weights>
                                 std::array<std::size_t, 3>{nb1_slice, nb2_slice, nb3_slice}, "W3",
                                 "compute_two_electron_3c_deriv_by_shell");
 
-    libint2::initialize();
+    ensure_libint_initialized();
 
     const auto max_nprim = std::max({basis1.max_nprim(), basis2.max_nprim(), basis3.max_nprim()});
     const auto max_l = std::max({basis1.max_l(), basis2.max_l(), basis3.max_l()});
@@ -160,7 +159,6 @@ template <libint2::Operator Op, typename Weights>
         }
     }
 
-    libint2::finalize();
     return grad;
 }
 
@@ -197,7 +195,7 @@ template <libint2::Operator Op>
     throw std::runtime_error(
         "Three-center second derivatives are not available in this Libint2 build.");
 #else
-    libint2::initialize();
+    ensure_libint_initialized();
 
     const auto max_nprim = std::max({basis1.max_nprim(), basis2.max_nprim(), basis3.max_nprim()});
     const auto max_l = std::max({basis1.max_l(), basis2.max_l(), basis3.max_l()});
@@ -218,7 +216,6 @@ template <libint2::Operator Op>
     }
 
     if (nshells1 == 0 || nshells2 == 0 || nshells3 == 0) {
-        libint2::finalize();
         return ints;
     }
 
@@ -296,7 +293,6 @@ template <libint2::Operator Op>
 
     parallel_for_chunked(0, nshells2, kernel);
 
-    libint2::finalize();
     return ints;
 #endif
 }
@@ -342,7 +338,7 @@ template <libint2::Operator Op, typename Weights>
     validate_deriv_weight_shape(weights, std::array<std::size_t, 2>{nb1_slice, nb2_slice}, "W2",
                                 "compute_two_electron_2c_deriv_by_shell");
 
-    libint2::initialize();
+    ensure_libint_initialized();
 
     const auto max_nprim = std::max(basis1.max_nprim(), basis2.max_nprim());
     const auto max_l = std::max(basis1.max_l(), basis2.max_l());
@@ -412,7 +408,6 @@ template <libint2::Operator Op, typename Weights>
         }
     }
 
-    libint2::finalize();
     return grad;
 }
 

@@ -1,12 +1,12 @@
 #pragma once
 #include <future>
-#include <libint2.hpp>
 
 #include "helpers/ndarray.h"
 #include "helpers/logger.h"
 #include "helpers/parallel.h"
 
 #include "integrals/basis.h"
+#include "integrals/libint_utils.h"
 
 namespace forte2 {
 
@@ -19,8 +19,7 @@ template <libint2::Operator Op, typename Params = NoParams>
                                                  Params const& params = Params{}) -> np_tensor4 {
     const auto start = std::chrono::high_resolution_clock::now();
 
-    // Initialize libint2
-    libint2::initialize();
+    ensure_libint_initialized();
 
     // Prepare engine
     const auto max_nprim = std::max(std::max(basis1.max_nprim(), basis2.max_nprim()),
@@ -95,9 +94,6 @@ template <libint2::Operator Op, typename Params = NoParams>
         }
     }
 
-    // Finalize libint2
-    libint2::finalize();
-
     const auto end = std::chrono::high_resolution_clock::now();
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
     LOG_INFO2 << "[forte2] Two-electron integrals timing: " << elapsed.count() << " ms\n";
@@ -111,8 +107,7 @@ template <libint2::Operator Op, typename Params = NoParams>
                                                  Params const& params = Params{}) -> np_tensor3 {
     const auto start = std::chrono::high_resolution_clock::now();
 
-    // Initialize libint2
-    libint2::initialize();
+    ensure_libint_initialized();
 
     const auto max_nprim =
         std::max(std::max(basis1.max_nprim(), basis2.max_nprim()), basis3.max_nprim());
@@ -241,9 +236,6 @@ template <libint2::Operator Op, typename Params = NoParams>
         parallel_for_chunked(nshells1, kernel_nosym);
     }
 
-    // Finalize libint2
-    libint2::finalize();
-
     const auto end = std::chrono::high_resolution_clock::now();
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
     LOG_INFO2 << "[forte2] Three-center two-electron integrals timing: " << elapsed.count() / 1000.0
@@ -305,8 +297,7 @@ void compute_two_electron_3c_by_shell(
 
     auto data = buffer.data();
 
-    // Initialize libint2
-    libint2::initialize();
+    ensure_libint_initialized();
 
     const auto max_nprim =
         std::max(std::max(basis1.max_nprim(), basis2.max_nprim()), basis3.max_nprim());
@@ -371,9 +362,6 @@ void compute_two_electron_3c_by_shell(
 
     parallel_for_chunked(0, nish * njsh, kernel);
 
-    // Finalize libint2
-    libint2::finalize();
-
     const auto end = std::chrono::high_resolution_clock::now();
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
     LOG_INFO2 << "[forte2] Three-center two-electron integrals timing: " << elapsed.count() / 1000.0
@@ -436,8 +424,7 @@ template <libint2::Operator Op, typename Params = NoParams>
                                                  Params const& params = Params{}) -> np_matrix {
     const auto start = std::chrono::high_resolution_clock::now();
 
-    // Initialize libint2
-    libint2::initialize();
+    ensure_libint_initialized();
 
     // Prepare engine
     const auto max_nprim = std::max(basis1.max_nprim(), basis2.max_nprim());
@@ -489,9 +476,6 @@ template <libint2::Operator Op, typename Params = NoParams>
             }
         }
     }
-
-    // Finalize libint2
-    libint2::finalize();
 
     const auto end = std::chrono::high_resolution_clock::now();
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
