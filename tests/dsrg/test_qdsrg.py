@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from dataclasses import replace
 
 from forte2 import AVAS, CI, CISolver, MCOptimizer, RHF, State, System
 from forte2.dsrg import DSRG_MRPT2, DSRG_MRPT3
@@ -127,7 +128,6 @@ def _check_2qdsrg(ci, dsrg):
 
 def _check_2pqdsrg(ci, dsrg):
     """Check the state-averaged CI 2-RDM and, at PT2, the two-root excitation energy."""
-    from dataclasses import replace
 
     g1 = dsrg.cumulants["gamma1"]
     product = np.einsum("pr,qs->pqrs", g1, g1)
