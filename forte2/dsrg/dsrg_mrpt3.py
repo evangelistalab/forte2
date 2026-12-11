@@ -56,16 +56,6 @@ class DSRG_MRPT3(SADSRGBase):
         The DSRG-MRPT3 total energy evaluated with the current reference.
     e_dsrg_mrpt2 : float
         The second-order correlation energy.
-        active orbitals before semicanonicalization. The generalized Fock matrix
-        uses the retained one-body density. The bare reference energy uses the
-        one- and two-body densities consistent with the retained cumulants.
-
-    Attributes
-    ----------
-    E_dsrg : float
-        The DSRG-MRPT3 total energy evaluated with the current reference.
-    e_dsrg_mrpt2 : float
-        The second-order correlation energy.
     e_dsrg_mrpt3_1, e_dsrg_mrpt3_2, e_dsrg_mrpt3_3 : float
         The three third-order correlation energy terms.
     E_relaxed_ref : float
