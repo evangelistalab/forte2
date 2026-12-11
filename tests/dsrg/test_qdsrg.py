@@ -126,7 +126,9 @@ def _check_2qdsrg(ci, dsrg):
 
 
 def _check_2pqdsrg(ci, dsrg):
-    """The retained cumulants must reconstruct the full state-averaged CI 2-RDM."""
+    """Check the state-averaged CI 2-RDM and, at PT2, the two-root excitation energy."""
+    from dataclasses import replace
+
     g1 = dsrg.cumulants["gamma1"]
     product = np.einsum("pr,qs->pqrs", g1, g1)
     g2 = dsrg.cumulants["lambda2"] + product - 0.5 * product.swapaxes(2, 3)
@@ -136,6 +138,16 @@ def _check_2pqdsrg(ci, dsrg):
         "ip,jq,ijkl,kr,ls->pqrs", U, U, ci.make_average_rdm(2), U, U, optimize=True
     )
     assert g2 == approx(expected_g2)
+
+    if isinstance(dsrg, DSRG_MRPT2):
+        gaps = {}
+        for mode in ("2p-qdsrg", "full"):
+            # Relaxation replaces the CI integrals, so give each run its own solver.
+            reference = CI(replace(ci.ci_solver))(ci.parent_method)
+            pt2 = replace(dsrg, cumulant_approximation=mode, relax_reference="once")
+            ground, excited = pt2(reference).run().relax_eigvals
+            gaps[mode] = excited - ground
+        assert gaps["2p-qdsrg"] == approx(gaps["full"])
 
 
 @pytest.mark.parametrize("method", [DSRG_MRPT2, DSRG_MRPT3])
@@ -189,16 +201,15 @@ def test_2p_qdsrg_mrpt2_n2():
     """Fixed-reference MRPT2 energies for the N₂ singlet Σg+ and triplet Σu+."""
     cases = (
         # equilibrium geometry in angstroms, multiplicity, D2h irrep, expected MRPT2 energy in hartree
-        (1.0995, 1, "Ag", -109.431124),
-        (1.2852, 3, "B1u", -109.219225),
+        (1.0995, 1, "Ag", -109.431099913214),
+        (1.2852, 3, "B1u", -109.219275142960),
     )
     for bond_length, multiplicity, irrep, expected_energy in cases:
         system = System(
             xyz=f"N 0 0 0\nN 0 0 {bond_length}",
             unit="angstrom",
             basis_set="cc-pVQZ",
-            cholesky_tei=True,
-            cholesky_tol=1e-10,
+            auxiliary_basis_set="cc-pVQZ-JKFIT",
             symmetry=True,
         )
         rhf = RHF(charge=0)(system)
@@ -214,4 +225,4 @@ def test_2p_qdsrg_mrpt2_n2():
         pt = DSRG_MRPT2(
             flow_param=1.0, cumulant_approximation="2p-qdsrg", relax_reference=False
         )(mc).run()
-        np.testing.assert_allclose(pt.E_dsrg, expected_energy, rtol=0, atol=5e-7)
+        np.testing.assert_allclose(pt.E_dsrg, expected_energy, rtol=0, atol=1e-8)
