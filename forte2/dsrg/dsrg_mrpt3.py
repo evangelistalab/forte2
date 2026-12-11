@@ -42,12 +42,20 @@ class DSRG_MRPT3(SADSRGBase):
     relax_tol : float, optional, default=1e-6
         The convergence tolerance for reference relaxation (in Hartree).
     cumulant_approximation : {"full", "1-qdsrg", "2-qdsrg", "2p-qdsrg"}, optional
-        Active-space cumulants used in the MRPT3 contractions. The default is
-        "full". "1-qdsrg" retains only the diagonal one-body density. "2-qdsrg"
-        retains the full one-body density and pair-diagonal spin-orbital
-        two-body cumulant elements with their exchange partners. "2p-qdsrg"
-        retains the full one- and two-body cumulants. All three QDSRG modes
-        omit the three-body cumulant. Truncation is applied in the reference
+        Selects the active-space cumulants retained before semicanonicalization.
+
+        - ``"full"`` (default) retains all cumulants through three-body order.
+        - ``"1-qdsrg"`` (1-QDSRG) retains only the diagonal one-body density.
+        - ``"2-qdsrg"`` (2-QDSRG) retains the full one-body density and pair-diagonal
+          spin-orbital two-body cumulant elements with their exchange partners.
+        - ``"2p-qdsrg"`` (2'-QDSRG) retains the full one- and two-body cumulants.
+
+    Attributes
+    ----------
+    E_dsrg : float
+        The DSRG-MRPT3 total energy evaluated with the current reference.
+    e_dsrg_mrpt2 : float
+        The second-order correlation energy.
         active orbitals before semicanonicalization. The generalized Fock matrix
         uses the retained one-body density. The bare reference energy uses the
         one- and two-body densities consistent with the retained cumulants.

@@ -30,17 +30,14 @@ class DSRG_MRPT2(SADSRGBase):
         The convergence tolerance for reference relaxation (in Hartree).
 
     cumulant_approximation : {"full", "1-qdsrg", "2-qdsrg", "2p-qdsrg"}, optional
-        Active-space cumulants used in the MRPT2 contractions. The default is
-        "full". "1-qdsrg" retains only the diagonal one-body density. "2-qdsrg"
-        retains the full one-body density and pair-diagonal spin-orbital
-        two-body cumulant elements with their exchange partners. "2p-qdsrg"
-        retains the full one- and two-body cumulants. All three QDSRG modes
-        omit the three-body cumulant. Thus "2p-qdsrg" is equivalent to the
-        λ₂-DSRG-MRPT2 approximation of Li, Misiewicz, and Evangelista [6]_.
-        Truncation is applied in the reference
-        active orbitals before semicanonicalization. The generalized Fock matrix
-        uses the retained one-body density. The bare reference energy uses the
-        one- and two-body densities consistent with the retained cumulants.
+        Selects the active-space cumulants retained before semicanonicalization.
+
+        - ``"full"`` (default) retains all cumulants through three-body order.
+        - ``"1-qdsrg"`` (1-QDSRG) retains only the diagonal one-body density.
+        - ``"2-qdsrg"`` (2-QDSRG) retains the full one-body density and pair-diagonal
+          spin-orbital two-body cumulant elements with their exchange partners.
+        - ``"2p-qdsrg"`` (2'-QDSRG) retains the full one- and two-body cumulants
+          (equivalent to λ₂-DSRG-MRPT2 [6]_).
 
     Attributes
     ----------
