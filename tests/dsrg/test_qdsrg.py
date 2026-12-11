@@ -196,7 +196,6 @@ def test_qdsrg_h2o(method, mode):
     _check_zero_flow(ci, dsrg)
 
 
-@pytest.mark.slow
 def test_2p_qdsrg_mrpt2_n2():
     """Fixed-reference MRPT2 energies for the N₂ singlet Σg+ and triplet Σu+."""
     cases = (
