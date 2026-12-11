@@ -41,6 +41,14 @@ class DSRG_MRPT3(SADSRGBase):
         The maximum number of reference relaxation iterations.
     relax_tol : float, optional, default=1e-6
         The convergence tolerance for reference relaxation (in Hartree).
+    cumulant_approximation : {"full", "1-qdsrg", "2-qdsrg", "2p-qdsrg"}, optional
+        Selects the active-space cumulants retained before semicanonicalization.
+
+        - ``"full"`` (default) retains all cumulants through three-body order.
+        - ``"1-qdsrg"`` (1-QDSRG) retains only the diagonal one-body density.
+        - ``"2-qdsrg"`` (2-QDSRG) retains the full one-body density and pair-diagonal
+          spin-orbital two-body cumulant elements with their exchange partners.
+        - ``"2p-qdsrg"`` (2'-QDSRG) retains the full one- and two-body cumulants.
 
     Attributes
     ----------
@@ -66,6 +74,8 @@ class DSRG_MRPT3(SADSRGBase):
            J. Chem. Phys. 2017, 146, 124132.
     .. [2] C. Li and F. A. Evangelista, "Driven similarity renormalization group for excited states: A state-averaged perturbation theory",
            J. Chem. Phys. 2018, 148, 124106.
+    .. [3] R. Huang, C. Li, and F. A. Evangelista, "Leveraging small-scale quantum computers with unitarily downfolded Hamiltonians",
+           PRX Quantum 2023, 4, 020313.
     """
 
     def get_integrals(self):

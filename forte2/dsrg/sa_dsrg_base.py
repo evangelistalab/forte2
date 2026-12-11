@@ -1,9 +1,11 @@
 from dataclasses import dataclass
+from typing import Literal, get_args
 
 import numpy as np
 
+from forte2.ci.ci_utils import make_2cumulant_sf
 from .dsrg_base import DSRGBase
-from .dsrg_common import _DSRGHelper
+from .dsrg_common import ZeroTensor, _DSRGHelper
 from .utils import (
     cas_energy_given_RDMs,
     compute_t1_block,
@@ -12,6 +14,8 @@ from .utils import (
     renormalize_V_block,
     rotate_active_ints,
 )
+
+CumulantApproximation = Literal["full", "1-qdsrg", "2-qdsrg", "2p-qdsrg"]
 
 
 @dataclass
@@ -24,9 +28,52 @@ class SADSRGBase(DSRGBase):
     holds, so a method can stream a block instead of storing it.
     """
 
+    cumulant_approximation: CumulantApproximation = "full"
+
     def __post_init__(self):
         super().__post_init__()
         self.requires_attrs |= {"two_component": False}
+        if self.cumulant_approximation not in get_args(CumulantApproximation):
+            raise ValueError(
+                "cumulant_approximation must be one of "
+                f"{', '.join(get_args(CumulantApproximation))}."
+            )
+
+    def _reference_densities(self):
+        """Return mutually consistent RDMs and cumulants in the reference active orbitals."""
+        g1 = self.ci_solver.make_average_rdm(1)
+        if self.cumulant_approximation == "full":
+            return (
+                g1,
+                self.ci_solver.make_average_rdm(2),
+                self.ci_solver.make_average_cumulant(2),
+                self.ci_solver.make_average_cumulant(3),
+            )
+        elif self.cumulant_approximation == "2p-qdsrg":
+            g2 = self.ci_solver.make_average_rdm(2)
+            return g1, g2, make_2cumulant_sf(g1, g2), ZeroTensor()
+        elif self.cumulant_approximation == "1-qdsrg":
+            g1 = np.diag(g1.diagonal())
+            l2 = ZeroTensor()
+        else:  # 2-qdsrg
+            l2 = make_2cumulant_sf(g1, self.ci_solver.make_average_rdm(2))
+            p, q = np.indices(g1.shape)
+            direct = l2[p, q, p, q]
+            exchange = l2[p, q, q, p]
+            l2.fill(0)
+            # For distinct orbitals only same-spin pairs survive in the exchange
+            # element. In a spin-averaged multiplet their direct contribution is
+            # (direct - exchange) / 3. At p == q the direct element takes precedence.
+            l2[p, q, q, p] = (exchange - direct) / 3
+            l2[p, q, p, q] = direct
+
+        # Invert make_2cumulant_sf using the retained densities. Normal ordering
+        # and its inverse must describe the same bare active Hamiltonian.
+        product = np.einsum("pr,qs->pqrs", g1, g1)
+        g2 = product - 0.5 * product.swapaxes(2, 3)
+        if not isinstance(l2, ZeroTensor):
+            g2 += l2
+        return g1, g2, l2, ZeroTensor()
 
     def get_integrals(self):
         """The reference energy, Fock blocks, orbital energies and cumulants.
@@ -35,11 +82,8 @@ class SADSRGBase(DSRGBase):
         """
         self.dsrg_helper = _DSRGHelper(self)
 
-        g1 = self.ci_solver.make_average_rdm(1)
-        g2 = self.ci_solver.make_average_rdm(2)
-        l2 = self.ci_solver.make_average_cumulant(2)
-        l3 = self.ci_solver.make_average_cumulant(3)
-        # self._C are the MCSCF canonical orbitals. We always use canonical orbitals to build the generalized Fock matrix.
+        g1, g2, l2, l3 = self._reference_densities()
+        # Build the generalized Fock matrix with the retained active 1-RDM.
         self.semicanonicalizer.semi_canonicalize(g1=g1, C_contig=self._C)
         # Freeze core orbitals by removing them from the semicanonicalized quantities
         # The energy contributions are accounted for in self.E_core_orig
@@ -49,33 +93,26 @@ class SADSRGBase(DSRGBase):
         self.Uactv = self.semicanonicalizer.Uactv.copy()
         self._space_slices = {"c": self.core, "a": self.actv, "v": self.virt}
 
+        U = self.Uactv
         cumulants = dict()
         cumulants["gamma1"] = np.einsum(
-            "ip,ij,jq->pq", self.Uactv, g1, self.Uactv.conj(), optimize=True
+            "ip,ij,jq->pq", U, g1, U.conj(), optimize=True
         )
         cumulants["eta1"] = (
             2 * np.eye(cumulants["gamma1"].shape[0]) - cumulants["gamma1"]
         )
-        cumulants["lambda2"] = np.einsum(
-            "ip,jq,ijkl,kr,ls->pqrs",
-            self.Uactv,
-            self.Uactv,
-            l2,
-            self.Uactv.conj(),
-            self.Uactv.conj(),
-            optimize=True,
-        )
-        cumulants["lambda3"] = np.einsum(
-            "ip,jq,kr,ijklmn,ls,mt,nu->pqrstu",
-            self.Uactv,
-            self.Uactv,
-            self.Uactv,
-            l3,
-            self.Uactv.conj(),
-            self.Uactv.conj(),
-            self.Uactv.conj(),
-            optimize=True,
-        )
+        # An omitted cumulant stays omitted under a change of basis.
+        if not isinstance(l2, ZeroTensor):
+            l2 = np.einsum(
+                "ip,jq,ijkl,kr,ls->pqrs", U, U, l2, U.conj(), U.conj(), optimize=True
+            )
+        if not isinstance(l3, ZeroTensor):
+            l3 = np.einsum(
+                "ip,jq,kr,ijklmn,ls,mt,nu->pqrstu",
+                U, U, U, l3, U.conj(), U.conj(), U.conj(), optimize=True
+            )
+        cumulants["lambda2"] = l2
+        cumulants["lambda3"] = l3
 
         _sl = self._space_slices
         ints = dict()

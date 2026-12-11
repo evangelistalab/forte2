@@ -1,6 +1,19 @@
 import numpy as np
 
-einsum = lambda *args, **kwargs: np.einsum(*args, **kwargs, optimize=True)
+
+class ZeroTensor:
+    """A cumulant set to zero by the approximation, with no allocated array."""
+
+    __slots__ = ()
+
+
+def einsum(subscripts, *operands):
+    """Return the additive contribution of a DSRG contraction."""
+    if any(operand is None for operand in operands):
+        raise TypeError("Unexpected None operand in a DSRG contraction.")
+    if any(isinstance(operand, ZeroTensor) for operand in operands):
+        return 0.0
+    return np.einsum(subscripts, *operands, optimize=True)
 
 
 class _DSRGHelper:
@@ -110,9 +123,8 @@ class _DSRGHelper:
             C0 += scale * +1.000 * einsum('mnef,mnef->', V['ccvv'], S2['ccvv'])
             C0 += scale * +1.000 * einsum('muef,mvef,uv->', V['cavv'], S2['cavv'], g1)
             C0 += scale * +1.000 * einsum('mnve,mnue,uv->', V['ccav'], S2['ccav'], e1)
-        if l3 is not None:
-            C0 += scale * +1.000 * einsum('yxwe,vuze,xyzuwv->', V['aaav'], T2['aaav'], l3)
-            C0 += scale * -1.000 * einsum('mzuv,mwxy,xyzuwv->', V['caaa'], T2['caaa'], l3)
+        C0 += scale * +1.000 * einsum('yxwe,vuze,xyzuwv->', V['aaav'], T2['aaav'], l3)
+        C0 += scale * -1.000 * einsum('mzuv,mwxy,xyzuwv->', V['caaa'], T2['caaa'], l3)
 
         return C0
 
