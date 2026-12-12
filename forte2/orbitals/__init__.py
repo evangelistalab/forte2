@@ -16,7 +16,7 @@ from .orbital_localizer import Localizer
 from .converters import SpinorUpcaster
 from .orbital_overlap import mo_overlap, transfer_orbitals
 from .ci_rotation import rotate_ci_vectors
-from .wavefunction_overlap import ci_overlap
+from .wavefunction_overlap import ci_overlap, ci_overlap_matrix
 
 # Backward compatibility: keep the old public name available
 Cube = CubeGenerator
