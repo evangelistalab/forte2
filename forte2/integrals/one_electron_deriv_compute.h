@@ -3,9 +3,8 @@
 #include <stdexcept>
 #include <string>
 
-#include <libint2.hpp>
-
 #include "integrals/basis.h"
+#include "integrals/libint_utils.h"
 #include "integrals/deriv_utils.h"
 
 #include "helpers/ndarray.h"
@@ -30,8 +29,7 @@ compute_one_electron_deriv(const Basis& basis1, const Basis& basis2, const np_ma
     validate_deriv_centers(basis1, charges, "basis1", "compute_one_electron_deriv");
     validate_deriv_centers(basis2, charges, "basis2", "compute_one_electron_deriv");
 
-    // Initialize libint2
-    libint2::initialize();
+    ensure_libint_initialized();
 
     // Prepare engine
     const auto max_nprim = std::max(basis1.max_nprim(), basis2.max_nprim());
@@ -118,8 +116,6 @@ compute_one_electron_deriv(const Basis& basis1, const Basis& basis2, const np_ma
             }
         }
     }
-
-    libint2::finalize();
 
     return grad;
 }

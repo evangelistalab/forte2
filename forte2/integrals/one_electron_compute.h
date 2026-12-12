@@ -1,23 +1,18 @@
 #pragma once
 
-#include <libint2.hpp>
-
 #include "integrals/basis.h"
+#include "integrals/libint_utils.h"
 
 #include "helpers/ndarray.h"
 
 namespace forte2 {
-
-// Define a no-params struct to use as a template parameter
-struct NoParams {};
 
 template <libint2::Operator Op, std::size_t M, typename Params = NoParams>
 [[nodiscard]] auto compute_one_electron_multi(const Basis& basis1, const Basis& basis2,
                                               Params const& params = Params{})
     -> std::array<np_matrix, M> {
 
-    // Initialize libint2
-    libint2::initialize();
+    ensure_libint_initialized();
 
     // Prepare engine
     const auto max_nprim = std::max(basis1.max_nprim(), basis2.max_nprim());
@@ -73,8 +68,6 @@ template <libint2::Operator Op, std::size_t M, typename Params = NoParams>
             }
         }
     }
-
-    libint2::finalize();
 
     return ints;
 }
