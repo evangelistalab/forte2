@@ -4,7 +4,7 @@ from abc import abstractmethod
 import numpy as np
 from numpy.typing import NDArray
 
-from forte2.base_classes import ActiveSpaceDriver, Method
+from forte2.base_classes import Method
 from forte2.base_classes.rebuild import fresh_copy
 from forte2.helpers import logger
 from forte2.orbitals import Semicanonicalizer
@@ -17,7 +17,8 @@ class DSRGHbar:
 
     The one- and two-body terms are in the active basis of the reference's CI
     solver, so terms from DSRG calculations on the same reference can be
-    combined.
+    combined. Subtracting two gives a shift that a downstream DSRG method adds
+    to its own energy and effective Hamiltonian.
 
     Attributes
     ----------
@@ -35,6 +36,14 @@ class DSRGHbar:
     hbar0: float
     hbar1: NDArray
     hbar2: NDArray
+
+    def __sub__(self, other):
+        return DSRGHbar(
+            self.e_dsrg - other.e_dsrg,
+            self.hbar0 - other.hbar0,
+            self.hbar1 - other.hbar1,
+            self.hbar2 - other.hbar2,
+        )
 
 
 @dataclass
@@ -57,22 +66,30 @@ class DSRGBase(Method):
 
     # Non-init attributes
     converged: bool = field(init=False, default=False)
-    # The DSRG energy of the last solve
+    # The DSRG energy before the parent's hbar_shift, if any, is added
     _E_dsrg_bare: float | None = field(init=False, default=None)
     # The energy and effective Hamiltonian, set by _build_hbar
     hbar: DSRGHbar | None = field(init=False, default=None)
 
     def __call__(self, parent_method):
+        _reject_dsrg_parent(self, parent_method)
         self._register_parent_method(parent_method)
-        assert isinstance(self.parent_method, ActiveSpaceDriver), (
-            "Parent method must be a driver that owns an active-space solver "
-            f"(CI or MCOptimizer), got {type(self.parent_method).__name__}."
-        )
+        if "hbar_shift" in parent_method.provides and (
+            self.frozen_core_orbitals is not None
+            or self.frozen_virtual_orbitals is not None
+        ):
+            raise ValueError(
+                f"Set frozen orbitals on {type(parent_method).__name__}, whose "
+                "hbar_shift is built for its own frozen orbitals, not on "
+                f"{type(self).__name__}."
+            )
         return self
 
     def __post_init__(self):
         self.requires = {"system", "mos", "mo_space"}
         self.provides = {"system", "mos", "mo_space"}
+        # the reference: a driver (CI or MCOptimizer), or a method that passes one on
+        self.requires_attrs |= {"ci_solver": None}
 
         # parse reference relaxation options
         if isinstance(self.relax_reference, bool):
@@ -160,8 +177,14 @@ class DSRGBase(Method):
         self.fock_builder = self.system.fock_builder
         self.ints, self.cumulants = self.get_integrals()
 
+    @property
+    def _hbar_shift(self):
+        if "hbar_shift" not in self.parent_method.provides:
+            return None
+        return self.parent_method.hbar_shift
+
     def _solve(self, form_hbar):
-        """Solve, and build the effective Hamiltonian if save_hbar is set."""
+        """Solve, and return the energy with the parent's shift, if any, added."""
         e_dsrg = self.solve_dsrg(form_hbar)
         if abs(e_dsrg.imag) > 1e-12:
             logger.log_warning(
@@ -170,13 +193,20 @@ class DSRGBase(Method):
         self._E_dsrg_bare = e_dsrg
         if self.save_hbar:
             self._build_hbar()
-        return e_dsrg
+        if self._hbar_shift is None:
+            return e_dsrg
+        return e_dsrg + self.ints["E_shift"]
 
     def run(self):
         self._startup()
         form_hbar = self.nrelax > 0 or self.save_hbar
 
         self.E_dsrg = self._solve(form_hbar)
+        if self._hbar_shift is not None:
+            logger.log_info1(
+                f"\n  Energy shift from {type(self.parent_method).__name__}: "
+                f"{self.ints['E_shift']:.12f}"
+            )
 
         self.relax_energies[0, 0] = self.E_dsrg.real
         # self.ints["E"] is <Psi_current| bare H |Psi_current>
@@ -275,3 +305,12 @@ class DSRGBase(Method):
 
     @abstractmethod
     def _build_hbar(self): ...
+
+
+def _reject_dsrg_parent(method, parent_method):
+    """Refuse a DSRG method as the reference of another method."""
+    if isinstance(parent_method, DSRGBase):
+        raise TypeError(
+            f"{type(method).__name__} cannot use {type(parent_method).__name__} "
+            "as its reference: chain it onto CI or MCOptimizer."
+        )
