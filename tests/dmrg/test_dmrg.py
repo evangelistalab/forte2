@@ -1,7 +1,18 @@
 import numpy as np
 import pytest
 
-from forte2 import System, RHF, State, CI, CISolver, DMRGSolver, MCOptimizer, DMRGParams
+from forte2 import (
+    System,
+    RHF,
+    State,
+    CI,
+    CISolver,
+    DMRGSolver,
+    MCOptimizer,
+    AVAS,
+    Localizer,
+    DMRGParams,
+)
 from forte2.dmrg import BLOCK2_AVAILABLE
 from forte2.helpers.comparisons import approx, approx_abs
 
@@ -14,8 +25,6 @@ def _dmrg_params(
     twosite_to_onesite=None,
     **kwargs,
 ):
-    # Six sites, so a bond dimension of a few hundred is exact, and perturbative noise
-    # can't move a solve off an excited state it lands on
     return DMRGParams(
         bond_dims=[200] * 4 + [400] * 4,
         noises=[1e-4] * 4 + [1e-6] * 2 + [0.0],
@@ -311,3 +320,108 @@ def test_dmrg_checkpoint_restart(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match="scratch or checkpoint"):
         _dmrg_params(scratch=str(tmp_path), checkpoint=str(checkpoint))
+
+
+@pytest.mark.parametrize(
+    "loc",
+    [
+        pytest.param(("iao", 4), marks=pytest.mark.slow),
+        ("mulliken", 2),
+        pytest.param(("lowdin", 2), marks=pytest.mark.slow),
+    ],
+)
+def test_dmrgci_with_localizer(tmp_path, loc):
+    # Stretched H10 chain run with DMRG at a very small bond dimension (32)
+    # PM-localized active orbitals gets near exact results,
+    # while the delocalized AVAS orbitals leave it far above CASCI.
+    rng = np.random.default_rng(42)
+    natoms = 10
+    bl = 2.0
+    xs = rng.uniform(low=-0.2, high=0.2, size=natoms) + np.linspace(
+        0, natoms * bl + 0.0001, natoms
+    )
+    xyz = "".join([f"H {x} 0 0\n" for x in xs])
+    system = System(
+        xyz=xyz,
+        basis_set="cc-pvdz",
+        auxiliary_basis_set="cc-pvtz-jkfit",
+        minao_basis_set="ano-r0",
+    )
+    rhf = RHF(charge=0)(system)
+    avas = AVAS(subspace=["H(1s)"], cas=(natoms, natoms))(rhf)
+    loc = Localizer(charges=loc[0], exponent=loc[1])(avas)
+    state = State(system=system, charge=0, multiplicity=1, ms=0.0)
+    dmrg_params = DMRGParams(
+        bond_dims=[32],
+        noises=[1e-4] * 4 + [1e-5] * 4 + [0.0],
+        noise_type="DensityMatrix",
+        davidson_tols=[1e-10],
+        n_sweeps=15,
+        tol=1e-8,
+        iprint=0,
+        scratch=str(tmp_path),
+    )
+    # CASCI(10,10) with CISolver
+    E_casci = -4.926776354479
+
+    loc_solver = DMRGSolver(states=state, dmrg_params=dmrg_params)
+    dmrg_loc = CI(loc_solver)(loc)
+    dmrg_loc.run()
+    assert dmrg_loc.E == approx_abs(E_casci, 5e-6)
+
+    # The delocalized run won't converge to tol at this bond dimension
+    deloc_solver = DMRGSolver(states=state, dmrg_params=dmrg_params)
+    dmrg_deloc = CI(deloc_solver, die_if_not_converged=False)(avas)
+    dmrg_deloc.run()
+
+    assert dmrg_deloc.E != approx_abs(E_casci, 5e-6)
+
+
+@pytest.mark.slow
+def test_dmrgscf_with_localizer(tmp_path):
+    rng = np.random.default_rng(42)
+    natoms = 10
+    bl = 2.0
+    xs = rng.uniform(low=-0.2, high=0.2, size=natoms) + np.linspace(
+        0, natoms * bl + 0.0001, natoms
+    )
+    xyz = "".join([f"H {x} 0 0\n" for x in xs])
+    system = System(
+        xyz=xyz,
+        basis_set="cc-pvdz",
+        auxiliary_basis_set="cc-pvtz-jkfit",
+        minao_basis_set="ano-r0",
+    )
+    rhf = RHF(charge=0)(system)
+    avas = AVAS(subspace=["H(1s)"], cas=(natoms, natoms))(rhf)
+    loc = Localizer(charges="mulliken", exponent=2)(avas)
+    state = State(system=system, charge=0, multiplicity=1, ms=0.0)
+    dmrg_params = DMRGParams(
+        bond_dims=[32],
+        noises=[1e-4] * 4 + [1e-5] * 4 + [0.0],
+        noise_type="DensityMatrix",
+        davidson_tols=[1e-10],
+        n_sweeps=15,
+        tol=1e-8,
+        iprint=0,
+        scratch=str(tmp_path),
+    )
+    # CASSCF(10,10) with CISolver
+    E_casscf = -5.0554516884
+
+    loc_solver = DMRGSolver(states=state, dmrg_params=dmrg_params)
+    dmrg_loc = MCOptimizer(loc_solver, final_orbitals="original")(loc)
+    dmrg_loc.run()
+    assert dmrg_loc.E == approx_abs(E_casscf, 5e-6)
+
+    # The delocalized run won't converge to tol at this bond dimension
+    deloc_solver = DMRGSolver(states=state, dmrg_params=dmrg_params)
+    dmrg_deloc = MCOptimizer(
+        deloc_solver,
+        die_if_not_converged=False,
+        maxiter=10,
+        final_orbitals="original",
+    )(avas)
+    dmrg_deloc.run()
+
+    assert dmrg_deloc.E != approx_abs(E_casscf, 5e-6)
