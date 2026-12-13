@@ -72,9 +72,9 @@ def test_qdsrg_zero_flow(xyz, basis_set, method, mode):
     dsrg(ci)
     dsrg.run()
 
-    np.testing.assert_allclose(dsrg.hbar0, scalar, rtol=0, atol=1e-12)
-    np.testing.assert_allclose(dsrg.hbar1_canon, h1, rtol=0, atol=1e-12)
-    np.testing.assert_allclose(dsrg.hbar2_canon, h2, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(dsrg.hbar.hbar0, scalar, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(dsrg.hbar.hbar1, h1, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(dsrg.hbar.hbar2, h2, rtol=0, atol=1e-12)
     np.testing.assert_allclose(dsrg.relax_eigvals, roots, rtol=0, atol=1e-12)
 
 
