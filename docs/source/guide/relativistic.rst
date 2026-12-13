@@ -76,8 +76,8 @@ accepts a System with ``x2c_type="so"``; RHF, ROHF, and UHF raise an error. GHF 
 point-group symmetry: if the System has a point group, GHF logs a warning and runs in C\ :sub:`1`
 (see :doc:`symmetry`). The methods that
 follow GHF must be two-component: ``RelCISolver`` or ``RelSelectedCISolver`` in a ``CI`` or
-``MCOptimizer``, and ``RelDSRG_MRPT2``. For example, the :sup:`3`\ P levels of the carbon atom with
-CASSCF and DSRG-MRPT2::
+``MCOptimizer``, and ``RelDSRG_MRPT2`` or ``RelDSRG_MRPT3``. For example, the :sup:`3`\ P levels of
+the carbon atom with CASSCF and DSRG-MRPT2::
 
     system = forte2.System(
         xyz="C 0 0 0",
@@ -98,7 +98,21 @@ CASSCF and DSRG-MRPT2::
 A two-component solver takes the electron count as ``nel``, or one or more ``RelState`` objects.
 Spin isn't a good quantum number once spin-orbit coupling is included, so the ``multiplicity`` and
 ``ms`` of a ``RelState`` only seed the initial guess. Likewise, GHF's ``ms_guess`` only sets the
-occupation of its initial guess.
+occupation of its initial guess. ``CI`` and ``MCOptimizer`` report the expectation values of
+:math:`\hat{S}^2` and of the spin vector for each two-component root; to skip them, set
+``do_compute_spin2=False``.
+
+To shrink the virtual space of a DSRG calculation, chain ``RelDSRG_FNO`` between the reference and
+the DSRG method. It keeps the leading natural spinors of the DSRG-MRPT2 virtual density, and the
+DSRG method adds the DSRG-MRPT2 energy and effective Hamiltonian lost to the truncation::
+
+    fno = forte2.RelDSRG_FNO(
+        flow_param=1.5, occupation_fraction=0.98, frozen_core_orbitals=4
+    )(mc)
+    dsrg = forte2.RelDSRG_MRPT3(flow_param=0.5, relax_reference="iterate")(fno)
+    dsrg.run()
+
+Set frozen orbitals on ``RelDSRG_FNO``, not on the DSRG method that follows it.
 
 SAP-X2C
 -------
