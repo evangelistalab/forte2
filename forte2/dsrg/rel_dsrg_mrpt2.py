@@ -1,11 +1,10 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
-from .dsrg_base import DSRGBase, DSRGHbar
+from .dsrg_common import ZeroTensor
+from .rel_dsrg_base import RelDSRGBase
 from .utils import (
-    antisymmetrize_2body,
-    cas_energy_given_RDMs,
     compute_t1_block,
     compute_t2_block,
     renormalize_V_block,
@@ -14,7 +13,7 @@ from .utils import (
 
 
 @dataclass
-class RelDSRG_MRPT2(DSRGBase):
+class RelDSRG_MRPT2(RelDSRGBase):
     """
     Two-component relativistic driven similarity renormalization group
     second-order multireference perturbation theory (2C-DSRG-MRPT2).
@@ -37,6 +36,12 @@ class RelDSRG_MRPT2(DSRGBase):
         The convergence tolerance for reference relaxation (in Hartree).
     save_hbar : bool, optional, default=False
         Build ``hbar`` even without reference relaxation.
+    cumulant_approximation : {"full", "2p-qdsrg"}, optional
+        Selects the active-space cumulants retained.
+
+        - ``"full"`` (default) retains all cumulants through three-body order.
+        - ``"2p-qdsrg"`` (2'-QDSRG) retains the full one- and two-body cumulants
+          and drops the three-body one, so the 3-RDM is never built.
 
     Attributes
     ----------
@@ -70,199 +75,80 @@ class RelDSRG_MRPT2(DSRGBase):
            J. Chem. Theory Comput. 2026, 22, 7230-7248.
     """
 
-    def __post_init__(self):
-        super().__post_init__()
-        self.requires_attrs.update({"two_component": True})
+    # Keep the amplitudes of the last solve for compute_unrelaxed_gamma_vv
+    _keep_amplitudes: bool = field(init=False, default=False)
 
     def get_integrals(self):
-        g1 = self.ci_solver.make_average_rdm(1)
-        g2 = self.ci_solver.make_average_rdm(2)
-        l2 = self.ci_solver.make_average_cumulant(2)
-        l3 = self.ci_solver.make_average_cumulant(3)
-        # self._C are the MCSCF canonical orbitals. We always use canonical orbitals to build the generalized Fock matrix.
-        self.semicanonicalizer.semi_canonicalize(g1=g1, C_contig=self._C)
-        # Freeze core orbitals by removing them from the semicanonicalized quantities
-        # The energy contributions are accounted for in self.E_core_orig
-        self._C_semican = self.semicanonicalizer.C_semican[:, self.corr].copy()
-        self.fock = self.semicanonicalizer.fock_semican[self.corr, self.corr].copy()
-        self.eps = self.semicanonicalizer.eps_semican[self.corr].copy()
-        self.delta_actv = self.eps[self.actv][:, None] - self.eps[self.actv][None, :]
-        self.Uactv = self.semicanonicalizer.Uactv.copy()
-
-        ints = dict()
+        ints, cumulants = super().get_integrals()
         ints["F"] = self.fock - np.diag(np.diag(self.fock))  # remove diagonal
 
-        cumulants = dict()
-        # g1 = self.ci_solver.make_average_rdm(1)
-        cumulants["gamma1"] = np.einsum(
-            "ip,ij,jq->pq", self.Uactv, g1, self.Uactv.conj(), optimize=True
-        )
-        cumulants["eta1"] = (
-            np.eye(cumulants["gamma1"].shape[0], dtype=complex) - cumulants["gamma1"]
-        )
-        cumulants["lambda2"] = np.einsum(
-            "ip,jq,ijkl,kr,ls->pqrs",
-            self.Uactv,
-            self.Uactv,
-            l2,
-            self.Uactv.conj(),
-            self.Uactv.conj(),
-            optimize=True,
-        )
-        cumulants["lambda3"] = np.einsum(
-            "ip,jq,kr,ijklmn,ls,mt,nu->pqrstu",
-            self.Uactv,
-            self.Uactv,
-            self.Uactv,
-            l3,
-            self.Uactv.conj(),
-            self.Uactv.conj(),
-            self.Uactv.conj(),
-            optimize=True,
-        )
-
-        ints["E"] = cas_energy_given_RDMs(
-            self.E_core_orig, self.H_orig, self.V_orig, g1, g2
-        )
-
-        # Save blocks of spinorbital basis B tensor
-        B_so = dict()
-        C_core = self._C_semican[:, self.core]
-        C_actv = self._C_semican[:, self.actv]
-        C_virt = self._C_semican[:, self.virt]
-        B_so["cc"] = self.fock_builder.B_tensor_gen_block_spinor(C_core, C_core)
-        B_so["ca"] = self.fock_builder.B_tensor_gen_block_spinor(C_core, C_actv)
-        B_so["cv"] = self.fock_builder.B_tensor_gen_block_spinor(C_core, C_virt)
-        B_so["aa"] = self.fock_builder.B_tensor_gen_block_spinor(C_actv, C_actv)
-        B_so["av"] = self.fock_builder.B_tensor_gen_block_spinor(C_actv, C_virt)
-
-        ints["V"] = dict()
-        ints["V"]["aaaa"] = np.einsum(
-            "Bux,Bvy->uvxy",
-            B_so["aa"],
-            B_so["aa"],
-            optimize=True,
-        )
-        ints["V"]["aaaa"] -= ints["V"]["aaaa"].swapaxes(2, 3)
-        ints["V"]["caaa"] = np.einsum(
-            "Biu,Bvw->ivuw",
-            B_so["ca"],
-            B_so["aa"],
-            optimize=True,
-        )
-        ints["V"]["caaa"] -= ints["V"]["caaa"].swapaxes(2, 3)
-        ints["V"]["aaav"] = np.einsum(
-            "Buv,Bwa->uwva",
-            B_so["aa"],
-            B_so["av"],
-            optimize=True,
-        )
-        ints["V"]["aaav"] -= ints["V"]["aaav"].swapaxes(0, 1)
-        ints["V"]["ccaa"] = np.einsum(
-            "Biu,Bjv->ijuv",
-            B_so["ca"],
-            B_so["ca"],
-            optimize=True,
-        )
-        ints["V"]["ccaa"] -= ints["V"]["ccaa"].swapaxes(2, 3)
-        ints["V"]["caav"] = np.einsum(
-            "Biu,Bva->ivua",
-            B_so["ca"],
-            B_so["av"],
-            optimize=True,
-        )
-        ints["V"]["caav"] -= np.einsum(
-            "Bia,Bvu->ivua",
-            B_so["cv"],
-            B_so["aa"],
-            optimize=True,
-        )
-        ints["V"]["aavv"] = np.einsum(
-            "Bua,Bvb->uvab",
-            B_so["av"],
-            B_so["av"],
-            optimize=True,
-        )
-        ints["V"]["aavv"] -= ints["V"]["aavv"].swapaxes(2, 3)
+        B = self._b_blocks(["ca", "cv", "aa", "av"])
+        V = dict()
+        V["aaaa"] = np.einsum("Bux,Bvy->uvxy", B["aa"], B["aa"], optimize=True)
+        V["aaaa"] -= V["aaaa"].swapaxes(2, 3)
+        V["caaa"] = np.einsum("Biu,Bvw->ivuw", B["ca"], B["aa"], optimize=True)
+        V["caaa"] -= V["caaa"].swapaxes(2, 3)
+        V["aaav"] = np.einsum("Buv,Bwa->uwva", B["aa"], B["av"], optimize=True)
+        V["aaav"] -= V["aaav"].swapaxes(0, 1)
+        V["ccaa"] = np.einsum("Biu,Bjv->ijuv", B["ca"], B["ca"], optimize=True)
+        V["ccaa"] -= V["ccaa"].swapaxes(2, 3)
+        V["caav"] = np.einsum("Biu,Bva->ivua", B["ca"], B["av"], optimize=True)
+        V["caav"] -= np.einsum("Bia,Bvu->ivua", B["cv"], B["aa"], optimize=True)
+        V["aavv"] = np.einsum("Bua,Bvb->uvab", B["av"], B["av"], optimize=True)
+        V["aavv"] -= V["aavv"].swapaxes(2, 3)
+        ints["V"] = V
 
         # These are used in on-the-fly energy/Hbar computations
-        ints["B"] = dict()
-        ints["B"]["ca"] = B_so["ca"].transpose(1, 2, 0).copy()
-        ints["B"]["cv"] = B_so["cv"].transpose(1, 2, 0).copy()
-        ints["B"]["av"] = B_so["av"].transpose(1, 2, 0).copy()
-
-        ints["eps"] = dict()
-        ints["eps"]["c"] = self.eps[self.core].copy()
-        ints["eps"]["a"] = self.eps[self.actv].copy()
-        ints["eps"]["v"] = self.eps[self.virt].copy()
-        # <Psi_0 | bare H | Psi_0>, where Psi_0 is the current (possibly relaxed) reference
-
+        ints["B"] = {
+            blk: B[blk].transpose(1, 2, 0).copy() for blk in ("ca", "cv", "av")
+        }
         return ints, cumulants
 
     def solve_dsrg(self, form_hbar=False):
         self.T1, self.T2 = self._build_tamps()
         self.F_tilde = self._renormalize_F()
-        # self.ints["V"] gets renormalizes to V_tilde in place for the following blocks:
+        # self.ints["V"] gets renormalized to V_tilde in place for the following blocks:
         # caaa, aaav, ccaa, caav, aavv
-        # The aaaa block is remains untouched, and can be safely used in reference relaxation
+        # The aaaa block remains untouched, and can be safely used in reference relaxation
         self._renormalize_V_in_place()
-        if form_hbar:
-            self.hbar_aa_df = np.zeros((self.nact, self.nact), dtype=complex)
         E = self._compute_pt2_energy(form_hbar=form_hbar)
-        E += self.ints["E"]
-        return E
+        self.F_tilde = None
+        if not self._keep_amplitudes:
+            self.T1 = self.T2 = None
+        return E + self.ints["E"]
 
-    def _build_hbar(self):
-        _hbar2 = self.ints["V"]["aaaa"].copy()
-        _C2 = 0.5 * self._compute_Hbar_aaaa()
-        # 0.5*[H, T-T+] = 0.5*([H, T] + [H, T]+)
-        _hbar2 += _C2 + np.einsum("ijab->abij", np.conj(_C2))
+    def _compute_pt2_energy(self, form_hbar=False):
+        h = self.dsrg_helper
+        if form_hbar:
+            self.hbar1 = np.zeros((self.nact,) * 2, dtype=complex)
+            self.hbar2 = np.zeros((self.nact,) * 4, dtype=complex)
 
-        _hbar1 = self.fock[self.actv, self.actv].copy()
-        _C1 = 0.5 * self._compute_Hbar_aa()
-        # 0.5*[H, T-T+] = 0.5*([H, T] + [H, T]+)
-        _hbar1 += _C1 + _C1.conj().T
+        V = self.ints["V"]
+        E = h.H_T_C0(
+            self.F_tilde, V, self.T1, self.T2, self.cumulants, store_large=False
+        )
+        E += self._compute_pt2_energy_ccvv()
+        E += self._compute_pt2_energy_cavv(form_hbar=form_hbar)
+        E += self._compute_pt2_energy_ccav(form_hbar=form_hbar)
 
-        # see eq 29 of Ann. Rev. Phys. Chem.
-        hbar0 = (
-            -np.einsum("uv,uv->", _hbar1, self.cumulants["gamma1"])
-            - 0.25 * np.einsum("uvxy,uvxy->", _hbar2, self.cumulants["lambda2"])
-            + 0.5
-            * np.einsum(
-                "uvxy,ux,vy->",
-                _hbar2,
-                self.cumulants["gamma1"],
-                self.cumulants["gamma1"],
+        if form_hbar:
+            # the streamed terms above are whole; every contribution enters as
+            # half of its Hermitian completion, which _build_hbar closes
+            self.hbar1 *= 0.5
+            h.H_T_C1_aa(
+                self.hbar1,
+                self.F_tilde,
+                V,
+                self.T1,
+                self.T2,
+                self.cumulants,
+                scale=0.5,
+                store_large=False,
             )
-        ) + self._E_dsrg_bare
-
-        _hbar1 -= np.einsum("uxvy,xy->uv", _hbar2, self.cumulants["gamma1"])
-
-        hbar1 = np.einsum(
-            "ip,pq,jq->ij", self.Uactv, _hbar1, self.Uactv.conj(), optimize=True
-        )
-        hbar2 = np.einsum(
-            "ip,jq,pqrs,kr,ls->ijkl",
-            self.Uactv,
-            self.Uactv,
-            _hbar2,
-            self.Uactv.conj(),
-            self.Uactv.conj(),
-            optimize=True,
-        )
-
-        # hbar2 is already antisymmetric (<pq||rs>),
-        # the CI solver antisymmetrizes it again, doubling it, hence the 0.5
-        hbar2 *= 0.5
-        self.hbar = DSRGHbar(self._E_dsrg_bare, hbar0, hbar1, hbar2)
-
-    def do_reference_relaxation(self):
-        self._build_hbar()
-        self.ci_solver.set_ints(self.hbar.hbar0, self.hbar.hbar1, self.hbar.hbar2)
-        self.ci_solver.run()
-        e_relaxed = self.ci_solver.compute_average_energy()
-        self.relax_eigvals = self.ci_solver.evals_flat.copy()
-        return e_relaxed
+            h.H_T_C2_aaaa(
+                self.hbar2, self.F_tilde, V, self.T1, self.T2, self.cumulants, scale=0.5
+            )
+        return E
 
     def _build_tamps(self):
         t2 = dict()
@@ -340,172 +226,6 @@ class RelDSRG_MRPT2(DSRGBase):
                 *(self.ints["eps"][_] for _ in key),
                 self.flow_param,
             )
-
-    def _compute_pt2_energy(self, form_hbar=False):
-        E = 0.0
-
-        E += +1.000 * np.einsum(
-            "iu,iv,vu->",
-            self.F_tilde["ca"],
-            self.T1["ca"],
-            self.cumulants["eta1"],
-            optimize=True,
-        )
-        E += +1.000 * np.einsum(
-            "ia,ia->",
-            self.F_tilde["cv"],
-            self.T1["cv"],
-            optimize=True,
-        )
-        E += +1.000 * np.einsum(
-            "ua,va,uv->",
-            self.F_tilde["av"],
-            self.T1["av"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
-        E += -0.500 * np.einsum(
-            "iu,ixvw,vwux->",
-            self.F_tilde["ca"],
-            self.T2["caaa"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        E += -0.500 * np.einsum(
-            "ua,wxva,uvwx->",
-            self.F_tilde["av"],
-            self.T2["aaav"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        E += -0.500 * np.einsum(
-            "iu,ivwx,uvwx->",
-            self.T1["ca"],
-            self.ints["V"]["caaa"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        E += -0.500 * np.einsum(
-            "ua,vwxa,vwux->",
-            self.T1["av"],
-            self.ints["V"]["aaav"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        E += +0.250 * np.einsum(
-            "ijuv,ijwx,vx,uw->",
-            self.T2["ccaa"],
-            self.ints["V"]["ccaa"],
-            self.cumulants["eta1"],
-            self.cumulants["eta1"],
-            optimize=True,
-        )
-        E += +0.125 * np.einsum(
-            "ijuv,ijwx,uvwx->",
-            self.T2["ccaa"],
-            self.ints["V"]["ccaa"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        E += +0.500 * np.einsum(
-            "iwuv,ixyz,vz,uy,xw->",
-            self.T2["caaa"],
-            self.ints["V"]["caaa"],
-            self.cumulants["eta1"],
-            self.cumulants["eta1"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
-        E += +1.000 * np.einsum(
-            "iwuv,ixyz,vz,uxwy->",
-            self.T2["caaa"],
-            self.ints["V"]["caaa"],
-            self.cumulants["eta1"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        E += +0.250 * np.einsum(
-            "iwuv,ixyz,xw,uvyz->",
-            self.T2["caaa"],
-            self.ints["V"]["caaa"],
-            self.cumulants["gamma1"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        E += +0.250 * np.einsum(
-            "iwuv,ixyz,uvxwyz->",
-            self.T2["caaa"],
-            self.ints["V"]["caaa"],
-            self.cumulants["lambda3"],
-            optimize=True,
-        )
-        E += +1.000 * np.einsum(
-            "ivua,iwxa,ux,wv->",
-            self.T2["caav"],
-            self.ints["V"]["caav"],
-            self.cumulants["eta1"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
-        E += +1.000 * np.einsum(
-            "ivua,iwxa,uwvx->",
-            self.T2["caav"],
-            self.ints["V"]["caav"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        E += +0.500 * np.einsum(
-            "vwua,xyza,uz,yw,xv->",
-            self.T2["aaav"],
-            self.ints["V"]["aaav"],
-            self.cumulants["eta1"],
-            self.cumulants["gamma1"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
-        E += +0.250 * np.einsum(
-            "vwua,xyza,uz,xyvw->",
-            self.T2["aaav"],
-            self.ints["V"]["aaav"],
-            self.cumulants["eta1"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        E += +1.000 * np.einsum(
-            "vwua,xyza,yw,uxvz->",
-            self.T2["aaav"],
-            self.ints["V"]["aaav"],
-            self.cumulants["gamma1"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        E += -0.250 * np.einsum(
-            "vwua,xyza,uxyvwz->",
-            self.T2["aaav"],
-            self.ints["V"]["aaav"],
-            self.cumulants["lambda3"],
-            optimize=True,
-        )
-        E += +0.250 * np.einsum(
-            "uvab,wxab,xv,wu->",
-            self.T2["aavv"],
-            self.ints["V"]["aavv"],
-            self.cumulants["gamma1"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
-        E += +0.125 * np.einsum(
-            "uvab,wxab,wxuv->",
-            self.T2["aavv"],
-            self.ints["V"]["aavv"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        E += self._compute_pt2_energy_ccvv()
-        E += self._compute_pt2_energy_cavv(form_hbar=form_hbar)
-        E += self._compute_pt2_energy_ccav(form_hbar=form_hbar)
-
-        return E
 
     def _compute_pt2_energy_ccvv(self):
         # This computes the following contribution to the energy:
@@ -588,13 +308,13 @@ class RelDSRG_MRPT2(DSRGBase):
             )
             if form_hbar:
                 # optimal path, fastest varying indices contracted away
-                # self.hbar_aa_df += 0.500 * np.einsum(
+                # self.hbar1 += 0.500 * np.einsum(
                 #     "uba,vba->uv",
                 #     Vbare_i.conj(),
                 #     Vr_i,
                 #     optimize=True,
                 # )
-                self.hbar_aa_df += 0.500 * np.tensordot(
+                self.hbar1 += 0.500 * np.tensordot(
                     Vbare_i.conj(), Vr_i, axes=([1, 2], [1, 2])
                 )
 
@@ -649,7 +369,7 @@ class RelDSRG_MRPT2(DSRGBase):
                 optimize=True,
             )
             if form_hbar:
-                self.hbar_aa_df += -0.500 * np.einsum(
+                self.hbar1 += -0.500 * np.einsum(
                     "jau,jav->vu",
                     Vbare_i.conj(),
                     Vr_i,
@@ -658,262 +378,184 @@ class RelDSRG_MRPT2(DSRGBase):
 
         return E
 
-    def _compute_Hbar_aaaa(self):
-        _V = np.zeros((self.nact,) * 4, dtype=complex)
-        _V += -0.500 * np.einsum(
-            "ua,wxva->wxuv",
-            self.F_tilde["av"],
-            self.T2["aaav"],
-            optimize=True,
-        )
-        _V += -0.500 * np.einsum(
-            "iu,ixvw->uxvw",
-            self.F_tilde["ca"],
-            self.T2["caaa"],
-            optimize=True,
-        )
-        _V += -0.500 * np.einsum(
-            "iu,ivwx->wxuv",
-            self.T1["ca"],
-            self.ints["V"]["caaa"],
-            optimize=True,
-        )
-        _V += -0.500 * np.einsum(
-            "ua,vwxa->uxvw",
-            self.T1["av"],
-            self.ints["V"]["aaav"],
-            optimize=True,
-        )
-        _V += +0.125 * np.einsum(
-            "uvab,wxab->uvwx",
-            self.T2["aavv"],
-            self.ints["V"]["aavv"],
-            optimize=True,
-        )
-        _V += +0.250 * np.einsum(
-            "uvya,wxza,yz->uvwx",
-            self.T2["aaav"],
-            self.ints["V"]["aaav"],
-            self.cumulants["eta1"],
-            optimize=True,
-        )
-        _V += +0.125 * np.einsum(
-            "ijuv,ijwx->wxuv",
-            self.T2["ccaa"],
-            self.ints["V"]["ccaa"],
-            optimize=True,
-        )
-        _V += +0.250 * np.einsum(
-            "iyuv,izwx,zy->wxuv",
-            self.T2["caaa"],
-            self.ints["V"]["caaa"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
-        _V += +1.000 * np.einsum(
-            "ivua,iwxa->vxuw",
-            self.T2["caav"],
-            self.ints["V"]["caav"],
-            optimize=True,
-        )
-        _V += +1.000 * np.einsum(
-            "ivuy,iwxz,yz->vxuw",
-            self.T2["caaa"],
-            self.ints["V"]["caaa"],
-            self.cumulants["eta1"],
-            optimize=True,
-        )
-        _V += +1.000 * np.einsum(
-            "vyua,wzxa,zy->vxuw",
-            self.T2["aaav"],
-            self.ints["V"]["aaav"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
+    def compute_unrelaxed_gamma_vv(self):
+        """The virtual-virtual block of the unrelaxed second-order 1-RDM.
 
-        return antisymmetrize_2body(_V.conj(), "aaaa")
+        This is Gamma_ef = (1/2) <Phi0| [[a+_e a_f, A], A] |Phi0>, eqs. 8-9 of
+        ref. [1], an expectation value without orbital or amplitude response.
+        The reference contributes nothing, since no reference determinant
+        occupies a virtual spinor. The ccvv, cavv and ccav terms are streamed
+        from the three-index integrals, like the energy's.
 
-    def _compute_Hbar_aa(self):
-        _F = self.hbar_aa_df.copy()
-        _F += -1.000 * np.einsum(
-            "iu,iv->uv",
-            self.F_tilde["ca"],
-            self.T1["ca"],
-            optimize=True,
-        )
-        _F += -1.000 * np.einsum(
-            "iw,ivux,xw->vu",
-            self.F_tilde["ca"],
-            self.T2["caaa"],
-            self.cumulants["eta1"],
-            optimize=True,
-        )
-        _F += -1.000 * np.einsum(
-            "ia,ivua->vu",
-            self.F_tilde["cv"],
-            self.T2["caav"],
-            optimize=True,
-        )
-        _F += +1.000 * np.einsum(
-            "ua,va->vu",
-            self.F_tilde["av"],
-            self.T1["av"],
-            optimize=True,
-        )
-        _F += +1.000 * np.einsum(
-            "wa,vxua,wx->vu",
-            self.F_tilde["av"],
-            self.T2["aaav"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
-        _F += -1.000 * np.einsum(
-            "iw,iuvx,wx->vu",
-            self.T1["ca"],
-            self.ints["V"]["caaa"],
-            self.cumulants["eta1"],
-            optimize=True,
-        )
-        _F += -1.000 * np.einsum(
-            "ia,iuva->vu",
-            self.T1["cv"],
-            self.ints["V"]["caav"],
-            optimize=True,
-        )
-        _F += +1.000 * np.einsum(
-            "wa,uxva,xw->vu",
-            self.T1["av"],
-            self.ints["V"]["aaav"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
-        _F += -0.500 * np.einsum(
-            "ijuw,ijvx,wx->vu",
-            self.T2["ccaa"],
-            self.ints["V"]["ccaa"],
-            self.cumulants["eta1"],
-            optimize=True,
-        )
-        _F += +0.500 * np.einsum(
-            "ivuw,ixyz,wxyz->vu",
-            self.T2["caaa"],
-            self.ints["V"]["caaa"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        _F += -1.000 * np.einsum(
-            "ixuw,iyvz,wz,yx->vu",
-            self.T2["caaa"],
-            self.ints["V"]["caaa"],
-            self.cumulants["eta1"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
-        _F += -1.000 * np.einsum(
-            "ixuw,iyvz,wyxz->vu",
-            self.T2["caaa"],
-            self.ints["V"]["caaa"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        # _F += -0.500 * np.einsum(
-        #     "ijua,ijva->vu",
-        #     self.T2["ccav"],
-        #     self.ints["V"]["ccav"],
-        #     optimize=True,
-        # )
-        _F += -1.000 * np.einsum(
-            "iwua,ixva,xw->vu",
-            self.T2["caav"],
-            self.ints["V"]["caav"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
-        _F += -0.500 * np.einsum(
-            "vwua,xyza,xywz->vu",
-            self.T2["aaav"],
-            self.ints["V"]["aaav"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        _F += -0.500 * np.einsum(
-            "wxua,yzva,zx,yw->vu",
-            self.T2["aaav"],
-            self.ints["V"]["aaav"],
-            self.cumulants["gamma1"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
-        _F += -0.250 * np.einsum(
-            "wxua,yzva,yzwx->vu",
-            self.T2["aaav"],
-            self.ints["V"]["aaav"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        _F += +0.500 * np.einsum(
-            "iuwx,ivyz,xz,wy->uv",
-            self.T2["caaa"],
-            self.ints["V"]["caaa"],
-            self.cumulants["eta1"],
-            self.cumulants["eta1"],
-            optimize=True,
-        )
-        _F += +0.250 * np.einsum(
-            "iuwx,ivyz,wxyz->uv",
-            self.T2["caaa"],
-            self.ints["V"]["caaa"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        _F += -0.500 * np.einsum(
-            "iywx,iuvz,wxyz->vu",
-            self.T2["caaa"],
-            self.ints["V"]["caaa"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        _F += +1.000 * np.einsum(
-            "iuwa,ivxa,wx->uv",
-            self.T2["caav"],
-            self.ints["V"]["caav"],
-            self.cumulants["eta1"],
-            optimize=True,
-        )
-        _F += +1.000 * np.einsum(
-            "uxwa,vyza,wz,yx->uv",
-            self.T2["aaav"],
-            self.ints["V"]["aaav"],
-            self.cumulants["eta1"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
-        _F += +1.000 * np.einsum(
-            "uxwa,vyza,wyxz->uv",
-            self.T2["aaav"],
-            self.ints["V"]["aaav"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        _F += +0.500 * np.einsum(
-            "xywa,uzva,wzxy->vu",
-            self.T2["aaav"],
-            self.ints["V"]["aaav"],
-            self.cumulants["lambda2"],
-            optimize=True,
-        )
-        # _F += +0.500 * np.einsum(
-        #     "iuab,ivab->uv",
-        #     self.T2["cavv"],
-        #     self.ints["V"]["cavv"],
-        #     optimize=True,
-        # )
-        _F += +0.500 * np.einsum(
-            "uwab,vxab,xw->uv",
-            self.T2["aavv"],
-            self.ints["V"]["aavv"],
-            self.cumulants["gamma1"],
-            optimize=True,
-        )
+        Returns
+        -------
+        NDArray
+            The (nvirt, nvirt) block, in the semicanonical virtual basis.
 
-        return _F.conj()
+        References
+        ----------
+        .. [1] C. Li, S. Mao, R. Huang, and F. A. Evangelista, "Frozen Natural Orbitals for the State-Averaged Driven Similarity Renormalization Group",
+               J. Chem. Theory Comput. 2024, 20, 4170-4181.
+        """
+        if not self._keep_amplitudes:
+            raise RuntimeError(
+                "compute_unrelaxed_gamma_vv needs the amplitudes, which "
+                "RelDSRG_MRPT2 keeps only when RelDSRG_FNO builds it."
+            )
+        gamma1 = self.cumulants["gamma1"]
+        eta1 = self.cumulants["eta1"]
+        lambda2 = self.cumulants["lambda2"]
+        lambda3 = self.cumulants["lambda3"]
+        T1 = self.T1
+        T2 = self.T2
+
+        Gamma = np.zeros((self.nvirt, self.nvirt), dtype=complex)
+        Gamma += +1.000 * np.einsum(
+            "ia,ib->ab", T1["cv"], T1["cv"].conj(), optimize=True
+        )
+        Gamma += +1.000 * np.einsum(
+            "uv,va,ub->ab", gamma1, T1["av"], T1["av"].conj(), optimize=True
+        )
+        Gamma += -0.500 * np.einsum(
+            "uvwx,ub,wxva->ab", lambda2, T1["av"].conj(), T2["aaav"], optimize=True
+        )
+        Gamma += -0.500 * np.einsum(
+            "uvwx,wa,uvxb->ab", lambda2, T1["av"], T2["aaav"].conj(), optimize=True
+        )
+        Gamma += +1.000 * np.einsum(
+            "uv,wx,ixua,iwvb->ab",
+            eta1,
+            gamma1,
+            T2["caav"],
+            T2["caav"].conj(),
+            optimize=True,
+        )
+        Gamma += -1.000 * np.einsum(
+            "uvwx,iwva,iuxb->ab", lambda2, T2["caav"], T2["caav"].conj(), optimize=True
+        )
+        Gamma += +0.500 * np.einsum(
+            "uv,wx,yz,xzua,wyvb->ab",
+            eta1,
+            gamma1,
+            gamma1,
+            T2["aaav"],
+            T2["aaav"].conj(),
+            optimize=True,
+        )
+        Gamma += +0.250 * np.einsum(
+            "uv,wxyz,yzua,wxvb->ab",
+            eta1,
+            lambda2,
+            T2["aaav"],
+            T2["aaav"].conj(),
+            optimize=True,
+        )
+        Gamma += -1.000 * np.einsum(
+            "uv,wxyz,vyxa,uwzb->ab",
+            gamma1,
+            lambda2,
+            T2["aaav"],
+            T2["aaav"].conj(),
+            optimize=True,
+        )
+        Gamma += +0.500 * np.einsum(
+            "uv,wx,vxac,uwbc->ab",
+            gamma1,
+            gamma1,
+            T2["aavv"],
+            T2["aavv"].conj(),
+            optimize=True,
+        )
+        Gamma += +0.250 * np.einsum(
+            "uvwx,wxac,uvbc->ab", lambda2, T2["aavv"], T2["aavv"].conj(), optimize=True
+        )
+        if not isinstance(lambda3, ZeroTensor):
+            Gamma += -0.250000 * np.einsum(
+                "uvwxyz,xywa,uvzb->ab",
+                lambda3,
+                T2["aaav"],
+                T2["aaav"].conj(),
+                optimize=True,
+            )
+
+        Gamma += self._compute_gamma_vv_ccvv()
+        Gamma += self._compute_gamma_vv_cavv()
+        Gamma += self._compute_gamma_vv_ccav()
+
+        # defensive Hermitization - Gamma should already be hermitian, this removes numerical noise
+        Gamma = 0.5 * (Gamma + Gamma.conj().T)
+        return Gamma
+
+    def _compute_gamma_vv_ccvv(self):
+        # Gamma["vv"] += 0.500 * einsum("ijac,ijbc->ab", T2["ccvv"], T2["ccvv"].conj())
+        Gamma = np.zeros((self.nvirt, self.nvirt), dtype=complex)
+        Vbare_i = np.empty((self.ncore, self.nvirt, self.nvirt), dtype=complex)
+        Vtmp = np.empty((self.ncore, self.nvirt, self.nvirt), dtype=complex)
+        B_cv = self.ints["B"]["cv"]
+        for i in range(self.ncore):
+            np.einsum("aB,jbB->jba", B_cv[i, :, :], B_cv, optimize=True, out=Vbare_i)
+            np.copyto(Vtmp, Vbare_i.swapaxes(1, 2))
+            Vbare_i -= Vtmp
+            T2_i = Vbare_i.conj()
+            compute_t2_block(
+                T2_i[None, :, :, :],
+                self.ints["eps"]["c"][i : i + 1],
+                self.ints["eps"]["c"],
+                self.ints["eps"]["v"],
+                self.ints["eps"]["v"],
+                self.flow_param,
+            )
+            Gamma += 0.500 * np.einsum("jec,jfc->ef", T2_i, T2_i.conj(), optimize=True)
+        return Gamma
+
+    def _compute_gamma_vv_cavv(self):
+        # Gamma["vv"] += 1.000 * einsum("uv,ivac,iubc->ab", gamma1, T2["cavv"], T2["cavv"].conj())
+        Gamma = np.zeros((self.nvirt, self.nvirt), dtype=complex)
+        Vbare_i = np.empty((self.nact, self.nvirt, self.nvirt), dtype=complex)
+        Vtmp = np.empty((self.nact, self.nvirt, self.nvirt), dtype=complex)
+        B_av = self.ints["B"]["av"]
+        B_cv = self.ints["B"]["cv"]
+        gamma1 = self.cumulants["gamma1"]
+        for i in range(self.ncore):
+            np.einsum("aB,ubB->uba", B_cv[i, :, :], B_av, optimize=True, out=Vbare_i)
+            np.copyto(Vtmp, Vbare_i.swapaxes(1, 2))
+            Vbare_i -= Vtmp
+            T2_i = Vbare_i.conj()
+            compute_t2_block(
+                T2_i[None, :, :, :],
+                self.ints["eps"]["c"][i : i + 1],
+                self.ints["eps"]["a"],
+                self.ints["eps"]["v"],
+                self.ints["eps"]["v"],
+                self.flow_param,
+            )
+            Gamma += np.einsum(
+                "uv,vec,ufc->ef", gamma1, T2_i, T2_i.conj(), optimize=True
+            )
+        return Gamma
+
+    def _compute_gamma_vv_ccav(self):
+        # Gamma["vv"] += 0.500 * einsum("uv,ijua,ijvb->ab", eta1, T2["ccav"], T2["ccav"].conj())
+        Gamma = np.zeros((self.nvirt, self.nvirt), dtype=complex)
+        Vbare_i = np.empty((self.ncore, self.nvirt, self.nact), dtype=complex)
+        Vtmp = np.empty((self.ncore, self.nvirt, self.nact), dtype=complex)
+        B_cv = self.ints["B"]["cv"]
+        B_ca = self.ints["B"]["ca"]
+        eta1 = self.cumulants["eta1"]
+        for i in range(self.ncore):
+            np.einsum("uB,jaB->jau", B_ca[i, :, :], B_cv, optimize=True, out=Vbare_i)
+            np.einsum("aB,juB->jau", B_cv[i, :, :], B_ca, optimize=True, out=Vtmp)
+            Vbare_i -= Vtmp
+            T2_i = Vbare_i.conj()
+            compute_t2_block(
+                T2_i[None, :, :, :],
+                self.ints["eps"]["c"][i : i + 1],
+                self.ints["eps"]["c"],
+                self.ints["eps"]["v"],
+                self.ints["eps"]["a"],
+                self.flow_param,
+            )
+            Gamma += 0.500 * np.einsum(
+                "uv,jeu,jfv->ef", eta1, T2_i, T2_i.conj(), optimize=True
+            )
+        return Gamma

@@ -369,6 +369,17 @@ def test_rel_mrpt2_h2o_correlated_core_with_slow():
     assert dsrg.relax_energies[0, 0] == approx_vtight(dsrg_slow.relax_energies[0, 0])
     assert dsrg.relax_eigvals == approx_vtight(dsrg_slow.relax_eigvals)
 
+    # The unrelaxed virtual-virtual 1-RDM that RelDSRG_FNO diagonalizes, whose
+    # ccvv, cavv and ccav terms are streamed like the energy's
+    dsrg = RelDSRG_MRPT2(flow_param=0.5, frozen_core_orbitals=2)(mc)
+    dsrg._keep_amplitudes = True
+    dsrg.run()
+    dsrg_slow = RelDSRG_MRPT2_Slow(flow_param=0.5, frozen_core_orbitals=2)(mc)
+    dsrg_slow.run()
+    gamma_vv = dsrg.compute_unrelaxed_gamma_vv()
+    assert gamma_vv == approx_vtight(dsrg_slow.compute_unrelaxed_gamma_vv())
+    assert np.linalg.eigvalsh(gamma_vv).min() > -1e-10
+
 
 def test_rel_mrpt2_all_active():
     xyz = f"""
