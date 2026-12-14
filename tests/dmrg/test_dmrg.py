@@ -87,6 +87,7 @@ def test_dmrg_state_averaged_h2o_with_symmetry(tmp_path):
         State(nel=10, multiplicity=3, ms=0.0, symmetry=3),
     ]
     nroots = [2, 1, 1]
+    weights = [[0.5, 0.1], [0.3], [0.1]]
     core_orbitals = [0]
     active_orbitals = [1, 2, 3, 4, 5, 6]
 
@@ -100,6 +101,7 @@ def test_dmrg_state_averaged_h2o_with_symmetry(tmp_path):
     ci_solver = CISolver(
         states=states,
         nroots=nroots,
+        weights=weights,
         core_orbitals=core_orbitals,
         active_orbitals=active_orbitals,
     )
@@ -116,6 +118,7 @@ def test_dmrg_state_averaged_h2o_with_symmetry(tmp_path):
     dmrg_solver = DMRGSolver(
         states=states,
         nroots=nroots,
+        weights=weights,
         core_orbitals=core_orbitals,
         active_orbitals=active_orbitals,
         dmrg_params=_dmrg_params(str(tmp_path), twosite_to_onesite=8),
@@ -129,3 +132,27 @@ def test_dmrg_state_averaged_h2o_with_symmetry(tmp_path):
     np.testing.assert_allclose(
         dmrg_solver.nat_occs_avg, ci_solver.nat_occs_avg, atol=1e-5
     )
+
+    # Below the exact bond dimension, weighted truncation favors the root with the larger
+    # weight: root 0 is far closer to exact at weight 0.9 than at 0.1
+    errors = []
+    for root_weights in ([0.9, 0.1], [0.1, 0.9]):
+        small_solver = DMRGSolver(
+            states=states[0],
+            nroots=2,
+            weights=root_weights,
+            core_orbitals=core_orbitals,
+            active_orbitals=active_orbitals,
+            dmrg_params=DMRGParams(
+                bond_dims=[8],
+                noises=[1e-4] * 4 + [0.0],
+                davidson_tols=[1e-12],
+                n_sweeps=20,
+                tol=1e-10,
+                weighted_truncation=True,
+            ),
+        )
+        small = CI(small_solver, die_if_not_converged=False)(rhf)
+        small.run()
+        errors.append(np.asarray(small.E_ci) - np.asarray(ci.E_ci)[:2])
+    assert errors[0][0] < 0.1 * errors[1][0]

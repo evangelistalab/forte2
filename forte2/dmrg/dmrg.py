@@ -45,6 +45,9 @@ class _DMRGSingleStateSolver:
         The irrep of each active orbital, one list per GAS.
     dmrg_params : DMRGParams, optional
         The DMRG sweep parameters.
+    root_weights : list[float], optional
+        The state-averaging weight of each root. The MPS truncation uses them only if
+        ``dmrg_params.weighted_truncation`` is True.
     die_if_not_converged : bool, optional, default=False
         If True, raise an error if the sweeps do not converge.
     log_level : int, optional
@@ -64,6 +67,7 @@ class _DMRGSingleStateSolver:
     nroot: int
     active_orbsym: list[list[int]]
     dmrg_params: DMRGParams = field(default_factory=DMRGParams)
+    root_weights: list[float] = None
     die_if_not_converged: bool = False
     log_level: int = logger.VERBOSITY_DEBUG
 
@@ -88,6 +92,16 @@ class _DMRGSingleStateSolver:
             self.nactel >= 0
         ), f"Number of active electrons {self.nactel} must be non-negative."
         self.orb_sym = [int(irrep) for irrep in self.active_orbsym[0]]
+        # The density matrix weights of a state-averaged MPS, normalized within the state.
+        # A state outside the average still needs a renormalized basis.
+        w = np.ones(self.nroot)
+        if (
+            self.dmrg_params.weighted_truncation
+            and self.root_weights is not None
+            and sum(self.root_weights) > 0
+        ):
+            w = np.asarray(self.root_weights, dtype=float)
+        self._mps_weights = w / w.sum()
         # The active orbital at each site of the MPS chain
         self._order = np.arange(self.norb)
         # Single-root MPS tags, one per root, used to reload each root for its RDMs
@@ -169,6 +183,8 @@ class _DMRGSingleStateSolver:
         ket = driver.get_random_mps(
             tag="GS", bond_dim=self.dmrg_params.bond_dims[0], nroots=self.nroot
         )
+        if self.nroot > 1:
+            ket.weights = driver.bw.VectorFP(self._mps_weights)
         energy = driver.dmrg(
             mpo,
             ket,
@@ -204,11 +220,14 @@ class _DMRGSingleStateSolver:
         return self
 
     def _sweeps_converged(self, driver):
-        """Whether the energy of every root changed by less than tol over the last sweep."""
+        """
+        Whether the energy of every root changed by less than tol over the last sweep.
+        A single sweep can't show convergence.
+        """
         # block2 keeps its per-sweep statistics on driver._dmrg
         energies = driver._dmrg.energies
         if len(energies) < 2:
-            return True
+            return False
         last = np.array(energies[-1], dtype=float)
         prev = np.array(energies[-2], dtype=float)
         return bool(np.max(np.abs(last - prev)) < self.dmrg_params.tol)
@@ -345,8 +364,10 @@ class DMRGSolver(CIBase):
     backed by block2.
 
     It takes the place of ``CISolver`` under the ``CI`` driver and supports state
-    averaging over several states and roots. It requires block2 (``pyblock2``),
-    which is not installed with forte2.
+    averaging over several states and roots. Each state has its own MPS, which its roots
+    share. The state-averaging weights set ``E_avg`` and the averaged RDMs. They don't
+    affect how the MPS is truncated unless ``dmrg_params.weighted_truncation`` is True.
+    It requires block2 (``pyblock2``), which is not installed with forte2.
 
     Parameters
     ----------
@@ -388,6 +409,9 @@ class DMRGSolver(CIBase):
                 "'Install block2 for DMRG' in the Forte2 quickstart."
             )
         super().__post_init__()
+
+    def _extra_worker_kwargs(self, index, state):
+        return {"root_weights": self.sa_info.weights[index]}
 
     def make_rdm(
         self,

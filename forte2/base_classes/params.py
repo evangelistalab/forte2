@@ -230,6 +230,10 @@ class DMRGParams(ParamsBase):
         Fiedler vector of the exchange integrals, which places strongly coupled orbitals
         close together. "gaopt" refines the Fiedler order with a genetic algorithm, which
         takes longer. "original" keeps the order of the active space.
+    weighted_truncation : bool, optional, default=False
+        If True, DMRG truncation is performed w.r.t. density matrices weighted
+        by the state weights.
+        Otherwise, all roots are given the same truncation priority.
     random_seed : int, optional, default=1234
         The seed of block2's random number generator, set before each initial MPS is
         built. It must be positive.
@@ -249,6 +253,7 @@ class DMRGParams(ParamsBase):
     twosite_to_onesite: int = None
     tol: float = 1e-8
     orbital_ordering: Literal["fiedler", "gaopt", "original"] = "fiedler"
+    weighted_truncation: bool = False
     random_seed: int = 1234
     stack_memory: int = 1024
     scratch: str = None
