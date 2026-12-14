@@ -46,6 +46,13 @@ def test_sf_mrpt2_n2():
     assert dsrg.relax_energies[2, 0] == approx(-109.23895388557)
     assert dsrg.relax_energies[2, 1] == approx(-109.23895388557)
     assert dsrg.relax_energies[2, 2] == approx(-109.08065911063)
+    assert dsrg.converged
+
+    # stopping at relax_maxiter is not convergence
+    capped = DSRG_MRPT2(flow_param=0.5, relax_reference="iterate", relax_maxiter=2)(mc)
+    capped.run()
+    assert not capped.converged
+    assert capped.relax_energies[1, 1] == approx(dsrg.relax_energies[1, 1])
 
 
 def test_sf_mrpt2_o2_triplet():

@@ -18,6 +18,14 @@ from .utils import (
 CumulantApproximation = Literal["full", "1-qdsrg", "2-qdsrg", "2p-qdsrg"]
 
 
+def _check_cumulant_approximation(value):
+    if value not in get_args(CumulantApproximation):
+        raise ValueError(
+            "cumulant_approximation must be one of "
+            f"{', '.join(get_args(CumulantApproximation))}."
+        )
+
+
 @dataclass
 class SADSRGBase(DSRGBase):
     """
@@ -33,11 +41,7 @@ class SADSRGBase(DSRGBase):
     def __post_init__(self):
         super().__post_init__()
         self.requires_attrs |= {"two_component": False}
-        if self.cumulant_approximation not in get_args(CumulantApproximation):
-            raise ValueError(
-                "cumulant_approximation must be one of "
-                f"{', '.join(get_args(CumulantApproximation))}."
-            )
+        _check_cumulant_approximation(self.cumulant_approximation)
 
     def _reference_densities(self):
         """Return mutually consistent RDMs and cumulants in the reference active orbitals."""
@@ -95,9 +99,7 @@ class SADSRGBase(DSRGBase):
 
         U = self.Uactv
         cumulants = dict()
-        cumulants["gamma1"] = np.einsum(
-            "ip,ij,jq->pq", U, g1, U.conj(), optimize=True
-        )
+        cumulants["gamma1"] = np.einsum("ip,ij,jq->pq", U, g1, U.conj(), optimize=True)
         cumulants["eta1"] = (
             2 * np.eye(cumulants["gamma1"].shape[0]) - cumulants["gamma1"]
         )
@@ -109,7 +111,14 @@ class SADSRGBase(DSRGBase):
         if not isinstance(l3, ZeroTensor):
             l3 = np.einsum(
                 "ip,jq,kr,ijklmn,ls,mt,nu->pqrstu",
-                U, U, U, l3, U.conj(), U.conj(), U.conj(), optimize=True
+                U,
+                U,
+                U,
+                l3,
+                U.conj(),
+                U.conj(),
+                U.conj(),
+                optimize=True,
             )
         cumulants["lambda2"] = l2
         cumulants["lambda3"] = l3

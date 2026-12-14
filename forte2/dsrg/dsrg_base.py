@@ -99,6 +99,7 @@ class DSRGBase(Method):
         self.requires_attrs |= {"ci_solver": None}
 
         # parse reference relaxation options
+        self._fixed_relaxations = False
         if isinstance(self.relax_reference, bool):
             self.nrelax = self.relax_maxiter if self.relax_reference else 0
         elif isinstance(self.relax_reference, int):
@@ -110,6 +111,7 @@ class DSRGBase(Method):
                 "twice",
                 "iterate",
             ], "relax_reference must be one of 'once', 'twice', or 'iterate'."
+            self._fixed_relaxations = self.relax_reference.lower() != "iterate"
             if self.relax_reference.lower() == "once":
                 self.nrelax = 1
             elif self.relax_reference.lower() == "twice":
@@ -242,23 +244,24 @@ class DSRGBase(Method):
                 f"{irelax:>10d} {self.relax_energies[irelax,2]:>25.12f} {self.relax_energies[irelax,0]:>25.12f} {self.relax_energies[irelax,1]:>25.12f}"
             )
 
-            # "once": DSRG -> relax -> done
-            if self.relax_reference == "once":
+            last = irelax == self.nrelax - 1
+            # "once" and "twice" run a fixed number of relaxations
+            if last and self._fixed_relaxations:
                 self.converged = True
                 break
 
             self.converged = self.test_relaxation_convergence(irelax)
-            if self.converged:
+            if self.converged or last:
                 break
 
             self.ints, self.cumulants = self.get_integrals()
             self.E_dsrg = self._solve(form_hbar)
             self.E = self.E_dsrg
-        else:
-            if self.nrelax > 0:
-                logger.log_warning(
-                    f"DSRG reference relaxation did not converge in {self.nrelax} iterations."
-                )
+
+        if self.nrelax > 0 and not self.converged:
+            logger.log_warning(
+                f"DSRG reference relaxation did not converge in {self.nrelax} iterations."
+            )
         if self.nrelax > 0:
             logger.log_info1("=" * width)
         logger.log_info1("\nFinal DSRG energies (a.u.):")
@@ -279,21 +282,20 @@ class DSRGBase(Method):
         if irelax == 0:
             return False
 
-        if irelax == self.nrelax - 1:
-            return True
-
         delta_fixed_ref = abs(
             self.relax_energies[irelax, 0] - self.relax_energies[irelax - 1, 0]
         )
         delta_relaxed_ref = abs(
             self.relax_energies[irelax, 1] - self.relax_energies[irelax - 1, 1]
         )
-        delta = abs(self.relax_energies[irelax, 1] - self.relax_energies[irelax, 0])
-
-        if all(e < self.relax_tol for e in [delta_fixed_ref, delta_relaxed_ref, delta]):
-            return True
-        else:
-            return False
+        deltas = [delta_fixed_ref, delta_relaxed_ref]
+        # 1- and 2-QDSRG approximate the RDMs, so the two energies differ at
+        # self-consistency. The relativistic methods have no cumulant_approximation.
+        if getattr(self, "cumulant_approximation", "full") in ("full", "2p-qdsrg"):
+            deltas.append(
+                abs(self.relax_energies[irelax, 1] - self.relax_energies[irelax, 0])
+            )
+        return all(e < self.relax_tol for e in deltas)
 
     def do_reference_relaxation(self):
         self._build_hbar()

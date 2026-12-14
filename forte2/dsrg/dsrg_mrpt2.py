@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import NDArray
 
+from .dsrg_common import ZeroTensor, einsum
 from .sa_dsrg_base import SADSRGBase
 from .utils import compute_t2_block, renormalize_3index
 
@@ -139,8 +140,8 @@ class DSRG_MRPT2(SADSRGBase):
         t_caav, s_caav = T2["caav"], S2["caav"]
         t_aavv = T2["aavv"]
 
-        def c(subscripts, *operands):
-            return np.einsum(subscripts, *operands, optimize=True)
+        # drops the terms of a cumulant that the approximation omits
+        c = einsum
 
         G = self.rdm1_vv
         G += 2.0 * c("me,mf->ef", T1["cv"], T1["cv"])
@@ -148,8 +149,10 @@ class DSRG_MRPT2(SADSRGBase):
         G += c("ue,xyfv,uvxy->ef", T1["av"], t_aava, l2)
         G += c("xf,uvey,uvxy->ef", T1["av"], t_aava, l2)
 
-        g1g1 = l2 + c("ux,vy->uvxy", g1, g1) - 0.5 * c("vx,uy->uvxy", g1, g1)
-        G += c("uvac,xybc,uvxy->ab", t_aavv, t_aavv, g1g1)
+        g2 = c("ux,vy->uvxy", g1, g1) - 0.5 * c("vx,uy->uvxy", g1, g1)
+        if not isinstance(l2, ZeroTensor):
+            g2 += l2
+        G += c("uvac,xybc,uvxy->ab", t_aavv, t_aavv, g2)
 
         G += 0.5 * c("uvez,xyfw,wz,uvxy->ef", t_aava, t_aava, e1, l2)
         G += 0.5 * c("umxe,vmyf,uv,yx->ef", t_acav, s_acav, g1, e1)

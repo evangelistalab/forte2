@@ -10,6 +10,7 @@ from forte2.state import MOSpace
 
 from .dsrg_base import DSRGBase, DSRGHbar
 from .dsrg_mrpt2 import DSRG_MRPT2
+from .sa_dsrg_base import CumulantApproximation, _check_cumulant_approximation
 
 
 @dataclass
@@ -47,6 +48,10 @@ class DSRG_FNO(Method):
     frozen_core_orbitals, frozen_virtual_orbitals : int | list[int], optional
         Orbitals left out of the correlation treatment, as for `DSRG_MRPT2`.
         Downstream methods inherit them and cannot change them.
+    cumulant_approximation : {"full", "1-qdsrg", "2-qdsrg", "2p-qdsrg"}, optional, default="full"
+        The cumulants retained in both DSRG-MRPT2 calculations, as for
+        `DSRG_MRPT2`. It is independent of the cumulant approximation of the
+        method chained on.
 
     Give exactly one of ``occupation_fraction``, ``occupation_cutoff`` and
     ``num_virtuals``.
@@ -91,6 +96,7 @@ class DSRG_FNO(Method):
     degeneracy_tol: float = 1e-2
     frozen_core_orbitals: int | list[int] = None
     frozen_virtual_orbitals: int | list[int] = None
+    cumulant_approximation: CumulantApproximation = "full"
 
     hbar_shift: DSRGHbar | None = field(init=False, default=None)
 
@@ -128,6 +134,7 @@ class DSRG_FNO(Method):
             raise ValueError(
                 f"degeneracy_tol must be non-negative, got {self.degeneracy_tol}."
             )
+        _check_cumulant_approximation(self.cumulant_approximation)
 
     def __call__(self, parent_method):
         if isinstance(parent_method, (DSRGBase, DSRG_FNO)):
@@ -157,6 +164,7 @@ class DSRG_FNO(Method):
             flow_param=self.flow_param,
             frozen_core_orbitals=self.frozen_core_orbitals,
             frozen_virtual_orbitals=self.frozen_virtual_orbitals,
+            cumulant_approximation=self.cumulant_approximation,
             save_hbar=True,
             do_compute_1rdm_vv=True,
         )(self.parent_method)
@@ -169,9 +177,11 @@ class DSRG_FNO(Method):
         del full
 
         logger.log_info1("\nDSRG-FNO: DSRG-MRPT2 in the truncated virtual space")
-        trunc = DSRG_MRPT2(flow_param=self.flow_param, save_hbar=True)(
-            _TruncatedReference(self.system, self.mos, self.mo_space, self.ci_solver)
-        )
+        trunc = DSRG_MRPT2(
+            flow_param=self.flow_param,
+            cumulant_approximation=self.cumulant_approximation,
+            save_hbar=True,
+        )(_TruncatedReference(self.system, self.mos, self.mo_space, self.ci_solver))
         trunc.run()
 
         self.hbar_shift = h_full - trunc.hbar

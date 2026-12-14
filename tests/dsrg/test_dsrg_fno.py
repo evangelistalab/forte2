@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from forte2 import CISolver, MCOptimizer, RHF, State, System
+from forte2 import CI, CISolver, MCOptimizer, RHF, State, System
 from forte2.dsrg import DSRG_FNO, DSRG_MRPT2, DSRG_MRPT3
 from forte2.dsrg.dsrg_fno import _n_retained
 from forte2.helpers.comparisons import approx, approx_abs, approx_vtight
@@ -287,6 +287,57 @@ def test_fno_n2_ss_limits():
         DSRG_MRPT3()(dsrg)
     with pytest.raises(TypeError):
         DSRG_FNO(num_virtuals=1)(fno)
+
+
+@pytest.mark.parametrize(
+    "fno_mode, pt3_mode, e_shift, e_pt3, e_relaxed",
+    [
+        ("1-qdsrg", "2p-qdsrg", -0.009486340521, -100.219639739708, -100.219690810000),
+        ("2-qdsrg", "full", -0.009563219826, -100.219665968251, -100.219737678188),
+        ("2p-qdsrg", "1-qdsrg", -0.009259434704, -100.213393744017, -100.219725252843),
+    ],
+)
+def test_fno_mrpt3_cumulant_approximation(
+    fno_mode, pt3_mode, e_shift, e_pt3, e_relaxed
+):
+    """DSRG_FNO and DSRG-MRPT3 each retain the cumulants they are given.
+
+    The full-space DSRG-MRPT2 inside DSRG_FNO reproduces a standalone one with
+    the same approximation.
+    """
+    system = System(
+        xyz="H 0.0 0.0 0.0\nF 0.0 0.0 1.0",
+        basis_set="cc-pVDZ",
+        auxiliary_basis_set="cc-pVTZ-JKFIT",
+        symmetry=True,
+    )
+    rhf = RHF(charge=0, e_tol=1e-12)(system)
+    ci_solver = CISolver(
+        states=State(nel=10, multiplicity=1, ms=0.0), core_orbitals=2, active_orbitals=4
+    )
+    ci = CI(ci_solver)(rhf)
+
+    pt2 = DSRG_MRPT2(flow_param=1.5, cumulant_approximation=fno_mode)(ci)
+    pt2.run()
+
+    fno = DSRG_FNO(
+        flow_param=1.5, occupation_fraction=0.9, cumulant_approximation=fno_mode
+    )(ci)
+    pt3 = DSRG_MRPT3(
+        flow_param=2.0,
+        cumulant_approximation=pt3_mode,
+        relax_reference="iterate",
+        relax_maxiter=15,
+        relax_tol=1e-8,
+    )(fno)
+    pt3.run()
+
+    assert fno.E_pt2 == approx_vtight(pt2.E)
+    assert fno.mo_space.nvirt == 9
+    assert fno.hbar_shift.e_dsrg == approx(e_shift)
+    assert pt3.relax_energies[0, 0] == approx(e_pt3)
+    assert pt3.E_relaxed_ref == approx(e_relaxed)
+    assert pt3.converged
 
 
 def test_fno_n_retained():
