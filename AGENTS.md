@@ -75,10 +75,10 @@ hook on the *solver*, since that is what knows its own quantities: `_print_energ
 CI prints variational and PT2-corrected tables, keyed off the `_energy_summary_label` class
 attribute) and `_transition_property_energies`.
 
-Keeping these apart is what lets a downstream method re-invoke `parent.ci_solver.run()` in a loop —
+Keeping these apart is what lets a downstream method re-invoke a solver's `run()` in a loop —
 MCSCF macro-iterations, DSRG reference relaxation — without re-running the finishing logic. A
-downstream method takes a *driver* as its parent (DSRG asserts this) and reaches the solver through
-`.ci_solver`. **A driver is not a solver**: it forwards the four RDM accessors (`make_rdm`,
+downstream method takes a *driver* as its parent (DSRG refuses a DSRG parent; `DSRG_FNO`, which
+passes its parent's solver on, is the one exception) and reaches the solver through `.ci_solver`. **A driver is not a solver**: it forwards the four RDM accessors (`make_rdm`,
 `make_cumulant`, `make_average_rdm`, `make_average_cumulant`) and copies the energies (`E`, `E_ci`,
 `E_avg`) plus `mo_space`, `mos` and `dtype`. Everything else the solver exposes is reached through
 `.ci_solver`, so reach for that rather than adding a forwarder.
@@ -91,7 +91,15 @@ Two chain-specific behaviors to watch:
 - **DSRG consumes a reference, not a basis.** `DSRGBase` takes the active-space integral triple
   `E` (frozen-core energy), `H` (one-electron), `V` (antisymmetrized two-electron) plus cumulants
   from `parent.ci_solver`, and semicanonicalizes internally in `get_integrals()`, so it imposes no
-  `final_orbitals` requirement on its parent.
+  `final_orbitals` requirement on its parent. Reference relaxation runs on a `fresh_copy` of that
+  solver, bound to the same parent, so the parent's solver keeps the bare Hamiltonian and the
+  reference states.
+- **`DSRG_FNO` sits between a driver and a spin-adapted DSRG method.** It rotates the virtuals to
+  DSRG-MRPT2 natural orbitals, freezes the discarded ones in its `mo_space`, and passes the
+  driver's `ci_solver` on unchanged. Its `hbar_shift` (full-space minus truncated-space
+  `DSRGHbar`) is added by the downstream method to its energy and effective Hamiltonian;
+  `DSRGBase` detects this parent through `_parent_is_fno`. Frozen orbitals belong on `DSRG_FNO`,
+  and the downstream method refuses its own.
 
 Relativistic (two-component) variants are subclasses that set `dtype = complex` and
 `two_component = True` (e.g. `RelActiveSpaceSolver`, `RelCISolver`); non-rel uses `float`.
@@ -169,7 +177,7 @@ interface: **libint2** (always) and **libcint** (`USE_LIBCINT=ON` by default). `
 - `sci` — selected CI / heat-bath CI (`SelectedCISolver`), usable as an active-space solver in MCSCF.
 - `determinant` / `sparse` — determinant & bit-string representations, Slater rules, `SparseOperator`/`SparseState`.
 - `mcopt` — MCSCF/CASSCF/GASSCF optimizer, exposed as `forte2.MCOptimizer` (not `MCSCF`).
-- `dsrg` — DSRG-MRPT2 and its relativistic variant.
+- `dsrg` — spin-adapted DSRG-MRPT2 and DSRG-MRPT3, relativistic DSRG-MRPT2, and `DSRG_FNO` (frozen natural orbitals that truncate the virtual space for a downstream DSRG method).
 - `x2c` — exact two-component relativistic transform (`sf` scalar, `so` spin-orbit); gated by `System.x2c.x2c_type` (`System.x2c` is always an `X2CParams`; `X2CParams()` means no X2C).
 - `orbitals` — AVAS, ASET embedding, IAO and Löwdin/Mulliken orbital charges (`orbital_charges.py`), `Localizer` (Pipek-Mezey/IBO localization of orbital sets), semicanonicalizer, cube generation, `SpinorUpcaster`.
 - `props`, `gradients`, `optimize` — 1e-properties/populations; DF-based analytic gradients plus

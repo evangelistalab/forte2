@@ -49,6 +49,8 @@ class DSRG_MRPT3(SADSRGBase):
         - ``"2-qdsrg"`` (2-QDSRG) retains the full one-body density and pair-diagonal
           spin-orbital two-body cumulant elements with their exchange partners.
         - ``"2p-qdsrg"`` (2'-QDSRG) retains the full one- and two-body cumulants.
+    save_hbar : bool, optional, default=False
+        Build ``hbar`` even without reference relaxation.
 
     Attributes
     ----------
@@ -67,6 +69,9 @@ class DSRG_MRPT3(SADSRGBase):
         The eigenvalues of the relaxed CI Hamiltonian.
     relax_eigvals_history : NDArray
         The history of eigenvalues of the relaxed CI Hamiltonian during relaxation.
+    hbar : DSRGHbar | None
+        The energy and active-space effective Hamiltonian, set after reference
+        relaxation or with ``save_hbar``.
 
     References
     ----------
