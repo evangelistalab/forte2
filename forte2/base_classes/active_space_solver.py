@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from .method import Method
 from forte2.state import StateAverageInfo, State, MOSpace
 from forte2.helpers import logger
+from forte2.symmetry.sym_utils import COTTON_LABELS
 
 
 @dataclass
@@ -41,6 +42,13 @@ class ActiveSpaceSolver(Method):
             self.parent_method.run()
 
         self.system = self.parent_method.system
+        irreps = list(COTTON_LABELS[self.system.point_group])
+        for state in self.sa_info.states:
+            if state.symmetry not in range(len(irreps)):
+                raise ValueError(
+                    f"State symmetry {state.symmetry!r} is not an irrep index of "
+                    f"{self.system.point_group}. Use 0-{len(irreps) - 1} for {irreps}."
+                )
         # UHF will only provide alpha MOs, others are unchanged by the only_alpha kwarg
         self.mos = self.parent_method.mos.copy()
         self._make_mo_space()

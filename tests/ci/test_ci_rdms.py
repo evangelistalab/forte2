@@ -86,11 +86,11 @@ def test_symmetry_blocked_rdms_against_sparse_ops(spinor):
     norb = 6
     orbitals = [[1, 0, 3], [0, 2, 1]]
     if spinor:
-        lists = CIStrings(4, 0, 4, 3, orbitals, [2], [2])
+        lists = CIStrings(4, 0, 3, orbitals, [2], [2])
         builder_cls = RelCISigmaBuilder
         dtype = complex
     else:
-        lists = CIStrings(3, 3, 4, 3, orbitals, [3], [3])
+        lists = CIStrings(3, 3, 3, orbitals, [3], [3])
         builder_cls = CISigmaBuilder
         dtype = float
 
@@ -366,7 +366,7 @@ def test_ci_rdm_validation():
 def test_ci_rdms_respect_small_builder_memory_across_composite_hole_chunks():
     """Low-memory composite-hole chunks must agree with an unchunked contraction."""
     norb = 12
-    lists = CIStrings(2, 5, 1, 0, [[0] * norb], [], [])
+    lists = CIStrings(2, 5, 0, [[0] * norb], [], [])
     H = np.zeros((norb, norb))
     V = np.zeros((norb, norb, norb, norb))
     low_memory_builder = CISigmaBuilder(lists, 0.0, H, V, 0)
@@ -399,7 +399,7 @@ def test_ci_rdms_respect_small_builder_memory_across_composite_hole_chunks():
 
 def test_spinor_rdms_match_across_hole_chunks():
     norb = 12
-    lists = CIStrings(8, 0, 1, 0, [[0] * norb], [], [])
+    lists = CIStrings(8, 0, 0, [[0] * norb], [], [])
     h = np.zeros((norb, norb), dtype=complex)
     v = np.zeros((norb,) * 4, dtype=complex)
     builder = RelCISigmaBuilder(lists, 0.0, h, v, 0, "hz")
@@ -418,7 +418,7 @@ def test_spinor_rdms_match_across_hole_chunks():
 def test_spinor_rdms_with_empty_determinant_space():
     norb = 4
     # The fully occupied determinant has irrep 1, so the irrep 0 space is empty.
-    lists = CIStrings(4, 0, 2, 0, [[0, 0, 0, 1]], [], [])
+    lists = CIStrings(4, 0, 0, [[0, 0, 0, 1]], [], [])
     assert lists.ndet == 0
     h = np.zeros((norb, norb), dtype=complex)
     v = np.zeros((norb,) * 4, dtype=complex)
@@ -435,7 +435,7 @@ def test_spinor_rdms_with_empty_determinant_space():
 def test_ci_builder_memory_reconfiguration_is_retry_safe():
     """A failed cached-buffer request must not corrupt a later sigma build."""
     norb = 6
-    lists = CIStrings(2, 2, 1, 0, [[0] * norb], [], [])
+    lists = CIStrings(2, 2, 0, [[0] * norb], [], [])
     H = np.diag(np.linspace(-1.0, 1.0, norb))
     V = np.zeros((norb, norb, norb, norb))
     builder = CISigmaBuilder(lists, 0.25, H, V, 0, "hz")

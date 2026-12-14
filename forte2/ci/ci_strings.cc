@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <bit>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
@@ -24,11 +25,11 @@ template <typename Func> void debug(Func func) {
     }
 }
 
-CIStrings::CIStrings(size_t na, size_t nb, int nirrep, int symmetry,
+CIStrings::CIStrings(size_t na, size_t nb, int symmetry,
                      const std::vector<std::vector<int>>& orbital_symmetry,
                      const std::vector<int>& gas_min, const std::vector<int>& gas_max)
-    : na_(na), nb_(nb), nirrep_(nirrep), symmetry_(symmetry), orbital_symmetry_(orbital_symmetry),
-      gas_min_(gas_min), gas_max_(gas_max) {
+    : na_(na), nb_(nb), symmetry_(symmetry), orbital_symmetry_(orbital_symmetry), gas_min_(gas_min),
+      gas_max_(gas_max) {
     startup();
 }
 
@@ -47,15 +48,20 @@ void CIStrings::startup() {
             std::to_string(orbital_symmetry_.size()) + ")");
     }
 
+    if (symmetry_ < 0) {
+        throw std::invalid_argument("CIStrings: The target irrep must be non-negative.");
+    }
+
     // Set up the orbital indices of each GAS.
+    int max_irrep = symmetry_;
     norb_ = 0;
     for (const auto& space : orbital_symmetry_) {
         const auto space_size = space.size();
         for (const auto s : space) {
-            if (s < 0 || s >= nirrep_) {
-                throw std::invalid_argument(
-                    "CIStrings: Orbital irreps must be non-negative and less than nirrep.");
+            if (s < 0) {
+                throw std::invalid_argument("CIStrings: Orbital irreps must be non-negative.");
             }
+            max_irrep = std::max(max_irrep, s);
         }
 
         gas_size_.push_back(space_size);
@@ -63,6 +69,9 @@ void CIStrings::startup() {
         std::iota(gasn_mos.begin(), gasn_mos.end(), norb_);
         norb_ += space_size;
     }
+    // Irrep products are XORs, so no string irrep reaches the next power of two.
+    nirrep_ = static_cast<int>(std::bit_ceil(static_cast<unsigned>(max_irrep) + 1));
+
     // Treat an omitted GAS list as one empty active space.
     if (gas_size_.empty()) {
         gas_size_.push_back(0);

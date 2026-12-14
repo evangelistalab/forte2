@@ -35,7 +35,7 @@ def test_gasci_rhf_knowles_handy_with_symmetry():
     assert energies[1] == approx(energies[0])
 
 
-def test_ci_target_irrep_absent_from_active_space():
+def test_ci_rejects_unusable_target_irrep():
     system = System(
         xyz="H 0 0 0\nH 0 0 1.4",
         unit="bohr",
@@ -51,6 +51,13 @@ def test_ci_target_irrep_absent_from_active_space():
         active_orbitals=[0],
     )(rhf)
     with pytest.raises(ValueError, match="No determinants could be generated"):
+        ci.run()
+
+    ci = CISolver(
+        states=State(nel=2, multiplicity=1, ms=0.0, symmetry=8),
+        active_orbitals=[0],
+    )(rhf)
+    with pytest.raises(ValueError, match="not an irrep index of D2H"):
         ci.run()
 
 

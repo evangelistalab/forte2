@@ -1,5 +1,4 @@
 #include <cassert>
-#include <stdexcept>
 
 #include "determinant/determinant.h"
 #include "ci_string_class.h"
@@ -11,10 +10,6 @@ StringClass::StringClass(size_t symmetry, size_t nirrep,
                          const std::vector<std::array<int, 6>>& beta_occupation,
                          const std::vector<std::pair<size_t, size_t>>& occupations)
     : nirrep_(nirrep) {
-    if (symmetry >= nirrep_) {
-        throw std::invalid_argument("Target symmetry is outside the irrep range.");
-    }
-
     for (const auto& sym : orbital_symmetry) {
         mo_sym_.insert(mo_sym_.end(), sym.begin(), sym.end());
     }
