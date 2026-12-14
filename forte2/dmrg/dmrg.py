@@ -190,8 +190,10 @@ class _DMRGSingleStateSolver:
             twosite_to_onesite = None
         if warm:
             # Repeat only the final stretch of the schedule, so that the previous MPS
-            # isn't first truncated to the smaller bond dimensions of the ramp
+            # isn't first truncated to the smaller bond dimensions of the ramp. Sweep at
+            # least twice, so that the energy change can show convergence.
             start = self._final_stretch_start()
+            n_sweeps = max(p.n_sweeps - start, min(2, p.n_sweeps))
             onesite = twosite_to_onesite is not None and twosite_to_onesite <= start
             if twosite_to_onesite is not None:
                 twosite_to_onesite = None if onesite else twosite_to_onesite - start
@@ -203,6 +205,7 @@ class _DMRGSingleStateSolver:
                 forward = ket.canonical_form[-1] in "LR"
         else:
             start = 0
+            n_sweeps = p.n_sweeps
             forward = None
             driver.bw.b.Random.rand_seed(p.random_seed)
             ket = driver.get_random_mps(
@@ -213,7 +216,7 @@ class _DMRGSingleStateSolver:
         energy = driver.dmrg(
             mpo,
             ket,
-            n_sweeps=p.n_sweeps - start,
+            n_sweeps=n_sweeps,
             twosite_to_onesite=twosite_to_onesite,
             tol=p.tol,
             bond_dims=p.bond_dims[start:],

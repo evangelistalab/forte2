@@ -160,6 +160,14 @@ def test_dmrgscf_state_averaged_h2o_with_symmetry(tmp_path):
 
     # Below the exact bond dimension, weighted truncation favors the root with the larger
     # weight: root 0 is far closer to exact at weight 0.9 than at 0.1
+    casci_solver = CISolver(
+        states=states[0],
+        nroots=2,
+        core_orbitals=core_orbitals,
+        active_orbitals=active_orbitals,
+    )
+    casci = CI(casci_solver)(rhf)
+    casci.run()
     errors = []
     for root_weights in ([0.9, 0.1], [0.1, 0.9]):
         small_solver = DMRGSolver(
@@ -179,5 +187,5 @@ def test_dmrgscf_state_averaged_h2o_with_symmetry(tmp_path):
         )
         small = CI(small_solver, die_if_not_converged=False)(rhf)
         small.run()
-        errors.append(np.asarray(small.E_ci) - np.asarray(ci.E_ci)[:2])
+        errors.append(np.asarray(small.E_ci) - np.asarray(casci.E_ci))
     assert errors[0][0] < 0.1 * errors[1][0]
