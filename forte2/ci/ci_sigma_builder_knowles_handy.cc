@@ -97,7 +97,7 @@ void CISigmaBuilder::H2_kh(std::span<double> basis, std::span<double> sigma) con
             const auto maxKa = lists_.alpha_address_1h1p()->strpcls(class_Ka);
             const auto maxKb = lists_.beta_address_1h1p()->strpcls(class_Kb);
 
-            const auto& block = excitation_pairs.for_intermediate(lists_, class_Ka, class_Kb);
+            const auto& block = excitation_pairs.for_intermediate(class_Ka, class_Kb);
             const size_t nrows = block.size();
             if (maxKa == 0 || maxKb == 0 || nrows == 0)
                 continue;

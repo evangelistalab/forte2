@@ -81,48 +81,29 @@ def _pack_abb_3rdm(full, norb):
     ]
 
 
-@pytest.mark.parametrize("spinor", [False, True], ids=["real", "complex"])
-def test_symmetry_blocked_rdms_against_sparse_ops(spinor):
+def test_symmetry_blocked_rdms_against_sparse_ops():
     norb = 6
-    orbitals = [[1, 0, 3], [0, 2, 1]]
-    if spinor:
-        lists = CIStrings(4, 0, 3, orbitals, [2], [2])
-        builder_cls = RelCISigmaBuilder
-        dtype = complex
-    else:
-        lists = CIStrings(3, 3, 3, orbitals, [3], [3])
-        builder_cls = CISigmaBuilder
-        dtype = float
-
-    h = np.zeros((norb, norb), dtype=dtype)
-    v = np.zeros((norb,) * 4, dtype=dtype)
-    builder = builder_cls(lists, 0.0, h, v, 0, "hz")
+    lists = CIStrings(3, 3, 3, [[1, 0, 3], [0, 2, 1]], [3], [3])
+    h = np.zeros((norb, norb))
+    v = np.zeros((norb,) * 4)
+    builder = CISigmaBuilder(lists, 0.0, h, v, 0, "hz")
     rng = np.random.default_rng(206)
-    coeffs = rng.normal(size=(2, lists.ndet)).astype(dtype)
-    if spinor:
-        coeffs += 1j * rng.normal(size=coeffs.shape)
-    cl, cr = coeffs
+    cl, cr = rng.normal(size=(2, lists.ndet))
     dets = lists.make_determinants()
     left = sparse_state_from_ci_vector(dets, cl)
     right = sparse_state_from_ci_vector(dets, cr)
 
-    if spinor:
-        expectations = (
-            (builder.so_2rdm, rdms.compute_2rdm_2c(left, right, norb)),
-            (builder.so_3rdm, rdms.compute_3rdm_2c(left, right, norb)),
-        )
-    else:
-        expectations = (
-            (builder.ab_2rdm, rdms.compute_ab_2rdm(left, right, norb)),
-            (
-                builder.aab_3rdm,
-                _pack_aab_3rdm(rdms.compute_aab_3rdm(left, right, norb), norb),
-            ),
-            (
-                builder.abb_3rdm,
-                _pack_abb_3rdm(rdms.compute_abb_3rdm(left, right, norb), norb),
-            ),
-        )
+    expectations = (
+        (builder.ab_2rdm, rdms.compute_ab_2rdm(left, right, norb)),
+        (
+            builder.aab_3rdm,
+            _pack_aab_3rdm(rdms.compute_aab_3rdm(left, right, norb), norb),
+        ),
+        (
+            builder.abb_3rdm,
+            _pack_abb_3rdm(rdms.compute_abb_3rdm(left, right, norb), norb),
+        ),
+    )
 
     for build, expected in expectations:
         assert np.any(expected)
@@ -413,23 +394,6 @@ def test_spinor_rdms_match_across_hole_chunks():
         # One MiB splits the hole-string dimension into several GEMMs.
         builder.set_memory(1)
         np.testing.assert_allclose(build(cl, cr), expected, rtol=1e-12, atol=1e-12)
-
-
-def test_spinor_rdms_with_empty_determinant_space():
-    norb = 4
-    # The fully occupied determinant has irrep 1, so the irrep 0 space is empty.
-    lists = CIStrings(4, 0, 0, [[0, 0, 0, 1]], [], [])
-    assert lists.ndet == 0
-    h = np.zeros((norb, norb), dtype=complex)
-    v = np.zeros((norb,) * 4, dtype=complex)
-    builder = RelCISigmaBuilder(lists, 0.0, h, v, 0, "hz")
-    builder.set_memory(0)
-    coefficients = np.empty(0, dtype=complex)
-
-    for rank, build in ((2, builder.so_2rdm), (3, builder.so_3rdm)):
-        rdm = build(coefficients, coefficients)
-        assert rdm.shape == (norb,) * (2 * rank)
-        assert not np.any(rdm)
 
 
 def test_ci_builder_memory_reconfiguration_is_retry_safe():

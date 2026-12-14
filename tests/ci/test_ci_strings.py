@@ -31,57 +31,47 @@ def test_ci_strings_input():
     with pytest.raises(ValueError, match="target irrep must be non-negative"):
         CIStrings(1, 0, -1, [[0]], [], [])
 
-
-@pytest.mark.parametrize("orbital_symmetry", [[], [[]], [[], []]])
-def test_ci_strings_empty_active_space(orbital_symmetry):
-    vacuum = CIStrings(0, 0, 0, orbital_symmetry, [], [])
-    assert vacuum.gas_size == [0] * max(1, len(orbital_symmetry))
-    assert list(vacuum.make_determinants()) == [Determinant.zero()]
-    assert vacuum.ngas_spaces == max(1, len(orbital_symmetry))
-    assert vacuum.gas_alpha_occupations == [[0] * 6]
-    assert vacuum.gas_beta_occupations == [[0] * 6]
-    assert vacuum.gas_occupations == [(0, 0)]
-    assert vacuum.ndet == 1
-
-    with_electrons = CIStrings(1, 0, 0, orbital_symmetry, [], [])
-    assert with_electrons.ndet == 0
-
-
-@pytest.mark.parametrize("empty_slot", [0, 1, 2])
-def test_ci_strings_preserves_empty_gas_slot(empty_slot):
-    orbital_symmetry = [[0], [0]]
-    orbital_symmetry.insert(empty_slot, [])
-    ci_strings = CIStrings(1, 1, 0, orbital_symmetry, [], [])
-
-    assert ci_strings.ngas_spaces == 3
-    assert ci_strings.gas_size == [len(space) for space in orbital_symmetry]
-    assert set(ci_strings.make_determinants()) == {
-        Determinant(occupation) for occupation in ("20", "02", "ab", "ba")
-    }
-
-
-def test_ci_strings_gas_bounds_with_empty_slot():
-    after_empty = CIStrings(1, 1, 0, [[0], [], [0]], [0, 0, 2], [0, 0, 2])
-    assert list(after_empty.make_determinants()) == [Determinant("02")]
-
-    impossible = CIStrings(1, 1, 0, [[0], []], [0, 1], [])
-    assert impossible.ndet == 0
-
-
-def test_ci_strings_gas_space_limit():
     assert CIStrings(1, 0, 0, [[0]] * 6, [], []).ndet == 6
     with pytest.raises(ValueError, match="At most 6 GAS spaces"):
         CIStrings(1, 0, 0, [[0]] * 7, [], [])
 
 
-@pytest.mark.parametrize("na, nb, expected", [(1, 1, ("ab", "ba")), (2, 0, ("aa",))])
-def test_ci_strings_product_irrep_missing_from_orbitals(na, nb, expected):
-    ci_strings = CIStrings(na, nb, 3, [[1], [2]], [], [])
+def test_ci_strings_empty_gas_spaces():
+    for orbital_symmetry in ([], [[]], [[], []]):
+        nspaces = max(1, len(orbital_symmetry))
+        vacuum = CIStrings(0, 0, 0, orbital_symmetry, [], [])
+        assert vacuum.ngas_spaces == nspaces
+        assert vacuum.gas_size == [0] * nspaces
+        assert vacuum.gas_alpha_occupations == [[0] * 6]
+        assert vacuum.gas_beta_occupations == [[0] * 6]
+        assert vacuum.gas_occupations == [(0, 0)]
+        assert list(vacuum.make_determinants()) == [Determinant.zero()]
+        assert CIStrings(1, 0, 0, orbital_symmetry, [], []).ndet == 0
 
-    assert set(ci_strings.make_determinants()) == {Determinant(det) for det in expected}
+    # An empty GAS keeps its slot, so later bounds apply to the right space.
+    for empty_slot in range(3):
+        orbital_symmetry = [[0], [0]]
+        orbital_symmetry.insert(empty_slot, [])
+        ci_strings = CIStrings(1, 1, 0, orbital_symmetry, [], [])
+        assert ci_strings.ngas_spaces == 3
+        assert ci_strings.gas_size == [len(space) for space in orbital_symmetry]
+        assert set(ci_strings.make_determinants()) == {
+            Determinant(occupation) for occupation in ("20", "02", "ab", "ba")
+        }
+
+    after_empty = CIStrings(1, 1, 0, [[0], [], [0]], [0, 0, 2], [0, 0, 2])
+    assert list(after_empty.make_determinants()) == [Determinant("02")]
+    assert CIStrings(1, 1, 0, [[0], []], [0, 1], []).ndet == 0
 
 
-def test_ci_strings_unreachable_target_irrep():
+def test_ci_strings_target_irrep():
+    # The product of orbital irreps 1 and 2 is irrep 3, which no single orbital carries.
+    for na, nb, expected in ((1, 1, ("ab", "ba")), (2, 0, ("aa",))):
+        ci_strings = CIStrings(na, nb, 3, [[1], [2]], [], [])
+        assert set(ci_strings.make_determinants()) == {
+            Determinant(det) for det in expected
+        }
+
     assert CIStrings(1, 0, 3, [[0]], [], []).ndet == 0
 
 

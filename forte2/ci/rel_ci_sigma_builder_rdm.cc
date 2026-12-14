@@ -71,23 +71,16 @@ np_matrix_complex RelCISigmaBuilder::compute_so_1rdm(np_vector_complex C_left,
 
 template <typename GetHoleList, typename OrbitalIndex>
 void RelCISigmaBuilder::contract_spinor_rdm(np_vector_complex C_left, np_vector_complex C_right,
-                                            std::complex<double>* rdm_data,
-                                            const CIOrbitalIrrepBlocks& orbitals,
+                                            std::complex<double>* rdm_data, size_t nrows,
                                             const StringAddress& holes, GetHoleList get_hole_list,
                                             OrbitalIndex orbital_index) const {
-    if (lists_.ndet() == 0)
-        return;
-
     const auto Cl_span = vector::as_span<std::complex<double>>(C_left);
     const auto Cr_span = vector::as_span<std::complex<double>>(C_right);
-    CIIrrepRDM rdm_blocks(orbitals, rdm_data);
 
+    // The beta string is the vacuum, so each column is just one alpha hole string.
     for (int class_K = 0; class_K < holes.nclasses(); ++class_K) {
         const size_t maxK = holes.strpcls(class_K);
-        // The beta string is the vacuum, so each column is just one alpha hole string.
-        const auto& block = orbitals.for_intermediate(lists_, class_K, 0);
-        const size_t nrows = block.size();
-        if (maxK == 0 || nrows == 0)
+        if (maxK == 0)
             continue;
 
         auto [Kblock_left, Kblock_right, K_chunk_size] = get_Kblock_spans(nrows, maxK);
@@ -105,7 +98,7 @@ void RelCISigmaBuilder::contract_spinor_rdm(np_vector_complex C_left, np_vector_
                 for (size_t K = 0; K < K_size; ++K) {
                     for (const auto& sub :
                          (lists_.*get_hole_list)(class_K, K_start + K, class_Ia)) {
-                        const size_t row = orbitals.local_row(orbital_index(sub));
+                        const size_t row = orbital_index(sub);
                         const double sign = static_cast<double>(sub.sign);
                         const size_t det_index = offset + sub.J;
                         Kblock_left[row * K_size + K] += sign * std::conj(Cl_span[det_index]);
@@ -117,11 +110,10 @@ void RelCISigmaBuilder::contract_spinor_rdm(np_vector_complex C_left, np_vector_
             // The left K-block stores conjugated bra rows by hole columns.
             // The right K-block stores hole rows by ket columns.
             matrix_product('N', 'N', nrows, nrows, K_size, 1.0, Kblock_left.data(), K_size,
-                           Kblock_right.data(), nrows, 1.0, rdm_blocks.data(block), nrows);
+                           Kblock_right.data(), nrows, 1.0, rdm_data, nrows);
             K_start += K_size;
         }
     }
-    rdm_blocks.unpack();
 }
 
 np_tensor4_complex RelCISigmaBuilder::compute_so_2rdm(np_vector_complex C_left,
@@ -132,7 +124,7 @@ np_tensor4_complex RelCISigmaBuilder::compute_so_2rdm(np_vector_complex C_left,
 
     const size_t npairs = norb * (norb - 1) / 2;
     auto rdm = make_zeros<nb::numpy, std::complex<double>, 2>({npairs, npairs});
-    contract_spinor_rdm(C_left, C_right, rdm.data(), spinor_pairs_, *lists_.alpha_address_2h(),
+    contract_spinor_rdm(C_left, C_right, rdm.data(), npairs, *lists_.alpha_address_2h(),
                         &CIStrings::get_alpha_2h_list, [](const H2StringSubstitution& sub) {
                             return pair_index_gt(sub.p, sub.q);
                         });
@@ -147,8 +139,7 @@ np_tensor6_complex RelCISigmaBuilder::compute_so_3rdm(np_vector_complex C_left,
 
     const size_t ntriplets = norb * (norb - 1) * (norb - 2) / 6;
     auto rdm = make_zeros<nb::numpy, std::complex<double>, 2>({ntriplets, ntriplets});
-    const auto triplets = CIOrbitalIrrepBlocks::aaa_triplets(lists_);
-    contract_spinor_rdm(C_left, C_right, rdm.data(), triplets, *lists_.alpha_address_3h(),
+    contract_spinor_rdm(C_left, C_right, rdm.data(), ntriplets, *lists_.alpha_address_3h(),
                         &CIStrings::get_alpha_3h_list, [](const H3StringSubstitution& sub) {
                             return triplet_index_gt(sub.p, sub.q, sub.r);
                         });

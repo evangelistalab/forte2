@@ -377,12 +377,11 @@ class CISigmaBuilder {
     size_t acquire_local_Kblock_buffers(std::vector<double>& Kblock1, std::vector<double>& Kblock2,
                                         size_t nrows, size_t ncols) const;
 
-    /// Contract signed left and right K-blocks over the shared alpha/beta hole strings.
-    template <typename Gather>
+    /// Contract signed left and right K-blocks over composite alpha/beta hole strings.
+    /// AlphaHoles and BetaHoles select the one- or two-hole substitutions of each spin.
+    template <typename AlphaHoles, typename BetaHoles>
     void contract_mixed_spin_rdm(np_vector C_left, np_vector C_right, double* rdm_data,
-                                 const CIOrbitalIrrepBlocks& orbitals,
-                                 const StringAddress& alpha_holes, const StringAddress& beta_holes,
-                                 std::string_view rdm_name, Gather gather) const;
+                                 const CIOrbitalIrrepBlocks& rows, std::string_view rdm_name) const;
 };
 
 [[nodiscard]] std::span<double> gather_block(std::span<double> source, std::span<double> dest,

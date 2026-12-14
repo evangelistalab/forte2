@@ -1,7 +1,17 @@
 import numpy as np
 import pytest
 
-from forte2 import CI, GHF, MOSpace, RHF, RelCISolver, SpinorUpcaster, System, X2CParams
+from forte2 import (
+    CI,
+    GHF,
+    MOSpace,
+    RHF,
+    RelCISolver,
+    RelState,
+    SpinorUpcaster,
+    System,
+    X2CParams,
+)
 from forte2.base_classes import CIParams, DavidsonLiuParams
 from forte2.helpers.comparisons import approx
 from forte2 import CI
@@ -37,6 +47,9 @@ def test_rel_ci_h2():
 
     ci.run()
     assert ci.E_ci[0] == approx(-1.096071975854)
+
+    with pytest.raises(ValueError, match="state symmetry must be 0"):
+        RelCISolver(states=RelState(nel=2, symmetry=1), active_orbitals=4)
 
 
 def test_rel_ci_hf():

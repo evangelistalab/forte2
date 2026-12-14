@@ -140,6 +140,11 @@ class RelActiveSpaceSolver(ActiveSpaceSolver):
         if self.nel is not None and self.states is not None:
             raise ValueError("Only one of nel or states can be provided.")
         super().__post_init__()
+        if any(state.symmetry != 0 for state in self.sa_info.states):
+            raise ValueError(
+                "Two-component solvers don't use point-group symmetry, so the state "
+                "symmetry must be 0."
+            )
         self.requires_attrs.update({"two_component": True})
         self.dtype = complex
 

@@ -24,8 +24,8 @@ class CIOrbitalIrrepBlocks {
   public:
     /// Describe the rows and storage of one irrep block in a packed matrix.
     /// The block's position in blocks_ gives its irrep. An empty block occupies zero elements.
-    /// Canonical orbital-tuple index for each local row. The column mapping is identical.
     struct Block {
+        /// Canonical orbital-tuple index for each local row. The column mapping is identical.
         std::vector<size_t> canonical_rows;
         /// Offset in scalar elements from the start of the packed matrix to this block.
         size_t matrix_offset = 0;
@@ -36,7 +36,7 @@ class CIOrbitalIrrepBlocks {
 
     /// Single orbital indexing
     static CIOrbitalIrrepBlocks orbitals(const CIStrings& lists) {
-        CIOrbitalIrrepBlocks result(lists.nirrep());
+        CIOrbitalIrrepBlocks result(lists);
         for (const int irrep : lists.string_class()->mo_sym())
             result.add_row(irrep);
         result.set_matrix_offsets();
@@ -70,20 +70,12 @@ class CIOrbitalIrrepBlocks {
             lists, [norb = lists.norb()](size_t) { return norb; }, [](size_t q) { return q; });
     }
 
-    /// Triplet (p,q,r) with p > q > r.
-    static CIOrbitalIrrepBlocks aaa_triplets(const CIStrings& lists) {
-        return make_triplets(lists, [](size_t p) { return p; }, [](size_t q) { return q; });
-    }
-
     /// Select the orbital irrep required for an intermediate to reach the target CI state.
     /// class_Ka and class_Kb label the intermediate's alpha and beta strings, including any
     /// spectator. The required tuple irrep is the target irrep XOR the two string irreps.
-    /// Pass the CIStrings whose orbital labels and irrep count were used to build this layout.
-    const Block& for_intermediate(const CIStrings& lists, size_t class_Ka, size_t class_Kb) const {
-        // The string-class number is occupation * nirrep + irrep. Irrep products use XOR.
-        const auto nirrep = lists.nirrep();
-        const auto intermediate_irrep = (class_Ka % nirrep) ^ (class_Kb % nirrep);
-        return blocks_[lists.symmetry() ^ intermediate_irrep];
+    const Block& for_intermediate(size_t class_Ka, size_t class_Kb) const {
+        // The string-class number is occupation * nirrep + irrep.
+        return blocks_[symmetry_ ^ (class_Ka % nirrep_) ^ (class_Kb % nirrep_)];
     }
 
     /// Return the row within the irrep block that contains the given canonical index.
@@ -141,10 +133,11 @@ class CIOrbitalIrrepBlocks {
     }
 
   private:
-    explicit CIOrbitalIrrepBlocks(int nirrep) : blocks_(nirrep) {}
+    explicit CIOrbitalIrrepBlocks(const CIStrings& lists)
+        : nirrep_(lists.nirrep()), symmetry_(lists.symmetry()), blocks_(nirrep_) {}
 
     static CIOrbitalIrrepBlocks make_pairs(const CIStrings& lists, auto end_q) {
-        CIOrbitalIrrepBlocks result(lists.nirrep());
+        CIOrbitalIrrepBlocks result(lists);
         const auto& irreps = lists.string_class()->mo_sym();
         for (size_t p = 0; p < irreps.size(); ++p) {
             for (size_t q = 0; q < end_q(p); ++q)
@@ -155,7 +148,7 @@ class CIOrbitalIrrepBlocks {
     }
 
     static CIOrbitalIrrepBlocks make_triplets(const CIStrings& lists, auto end_q, auto end_r) {
-        CIOrbitalIrrepBlocks result(lists.nirrep());
+        CIOrbitalIrrepBlocks result(lists);
         const auto& irreps = lists.string_class()->mo_sym();
         for (size_t p = 0; p < irreps.size(); ++p) {
             for (size_t q = 0; q < end_q(p); ++q) {
@@ -182,6 +175,8 @@ class CIOrbitalIrrepBlocks {
         }
     }
 
+    size_t nirrep_;                  ///< Number of irreps in the string classes.
+    size_t symmetry_;                ///< Irrep of the target CI state.
     std::vector<Block> blocks_;      ///< One block per irrep, including empty blocks.
     std::vector<size_t> local_rows_; ///< Maps each canonical index to its local row.
     size_t max_rows_ = 0;

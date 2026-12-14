@@ -48,7 +48,7 @@ void CISigmaBuilder::H1_hz(std::span<double> basis, std::span<double> sigma, Spi
                 const auto spectator = is_alpha(spin) ? class_Ib : class_Ia;
 
                 // Grab the block of the Hamiltonian matrix for this class_K and spectator
-                const auto& block = orbital_rows_->for_intermediate(lists_, class_K, spectator);
+                const auto& block = orbital_rows_->for_intermediate(class_K, spectator);
 
                 // number of rows in this block, which may be zero
                 const size_t nrows = block.size();
@@ -146,7 +146,7 @@ void CISigmaBuilder::H2_hz_same_spin(std::span<double> basis, std::span<double> 
 
             if (maxL > 0) {
                 const auto spectator = is_alpha(spin) ? class_Ib : class_Ia;
-                const auto& block = same_spin_pairs_->for_intermediate(lists_, class_K, spectator);
+                const auto& block = same_spin_pairs_->for_intermediate(class_K, spectator);
                 const size_t nrows = block.size();
                 if (nrows == 0)
                     continue;
@@ -225,7 +225,7 @@ void CISigmaBuilder::H2_hz_opposite_spin(std::span<double> basis, std::span<doub
             if ((maxKa == 0) or (maxKb == 0))
                 continue;
 
-            const auto& block = opposite_spin_pairs_.for_intermediate(lists_, class_Ka, class_Kb);
+            const auto& block = opposite_spin_pairs_.for_intermediate(class_Ka, class_Kb);
             const size_t nrows = block.size();
             if (nrows == 0)
                 continue;
