@@ -8,7 +8,7 @@ from forte2.helpers import logger
 from forte2.helpers.matrix_functions import block_eigh
 from forte2.state import MOSpace
 
-from .dsrg_base import DSRGHbar, _reject_dsrg_parent
+from .dsrg_base import DSRGBase, DSRGHbar
 from .dsrg_mrpt2 import DSRG_MRPT2
 
 
@@ -19,10 +19,10 @@ class DSRG_FNO(Method):
 
     Runs DSRG-MRPT2 in the full virtual space, diagonalizes the virtual block of
     its unrelaxed 1-RDM, and keeps the leading natural orbitals. A downstream DSRG
-    method will work in the truncated virtual space.
-    A second-order truncation correction will be applied: the full-space DSRG-MRPT2 effective
-    Hamiltonian minus the truncated-space one, both at ``flow_param`` and both
-    with the unrelaxed reference.
+    method works in the truncated virtual space and applies a second-order
+    truncation correction: the full-space DSRG-MRPT2 effective Hamiltonian minus
+    the truncated-space one, both at ``flow_param`` and both with the unrelaxed
+    reference.
 
     Parameters
     ----------
@@ -31,21 +31,22 @@ class DSRG_FNO(Method):
         It is independent of the flow parameter of the method chained on.
     occupation_fraction : float, optional
         Keep the fewest leading natural orbitals whose occupation numbers add
-        up to at least this fraction, in (0, 1], of the total ("p_o" in ref. [1]).
+        up to at least this fraction, in (0, 1), of the total ("p_o" in ref. [1]).
     occupation_cutoff : float, optional
         Keep the natural orbitals with an occupation number of at least this
         value ("n_kappa" in ref. [1]).
     num_virtuals : int, optional
         Keep this many leading natural orbitals. A fixed count keeps the
-        truncation the same across geometries. Use with caution, as this option could split
-        degenerate manifolds.
+        truncation the same across geometries, but it can split a degenerate
+        set of natural orbitals.
     degeneracy_tol : float, optional, default=1e-2
-        With ``occupation_fraction``, keep extending the retained virtual space while the
-        next occupation number is within this fraction of the last retained one,
-        so that near-degenerate natural orbitals are kept or discarded together.
+        With ``occupation_fraction``, keep extending the retained virtual space
+        while the next occupation number is within this fraction of the last
+        retained one, so that near-degenerate natural orbitals are kept or
+        discarded together.
     frozen_core_orbitals, frozen_virtual_orbitals : int | list[int], optional
         Orbitals left out of the correlation treatment, as for `DSRG_MRPT2`.
-        Downstream methods will inhert them and cannot change them.
+        Downstream methods inherit them and cannot change them.
 
     Give exactly one of ``occupation_fraction``, ``occupation_cutoff`` and
     ``num_virtuals``.
@@ -95,7 +96,7 @@ class DSRG_FNO(Method):
 
     def __post_init__(self):
         self.requires = {"system", "mos", "mo_space"}
-        self.provides = {"system", "mos", "mo_space", "hbar_shift"}
+        self.provides = {"system", "mos", "mo_space"}
         self.requires_attrs |= {"ci_solver": None, "two_component": False}
         criteria = (self.occupation_fraction, self.occupation_cutoff, self.num_virtuals)
         if sum(c is not None for c in criteria) != 1:
@@ -103,12 +104,17 @@ class DSRG_FNO(Method):
                 "Specify exactly one of occupation_fraction, occupation_cutoff "
                 "and num_virtuals."
             )
+        if self.occupation_fraction == 1:
+            raise ValueError(
+                "occupation_fraction=1 would keep every virtual orbital."
+                "Simply run the downstream method directly."
+            )
         if (
             self.occupation_fraction is not None
-            and not 0 < self.occupation_fraction <= 1
+            and not 0 < self.occupation_fraction < 1
         ):
             raise ValueError(
-                f"occupation_fraction must be in (0, 1], got {self.occupation_fraction}."
+                f"occupation_fraction must be in (0, 1), got {self.occupation_fraction}."
             )
         if self.occupation_cutoff is not None and self.occupation_cutoff <= 0:
             raise ValueError(
@@ -124,7 +130,11 @@ class DSRG_FNO(Method):
             )
 
     def __call__(self, parent_method):
-        _reject_dsrg_parent(self, parent_method)
+        if isinstance(parent_method, (DSRGBase, DSRG_FNO)):
+            raise TypeError(
+                f"DSRG_FNO cannot use {type(parent_method).__name__} as its "
+                "reference. Use CI or MCOptimizer."
+            )
         self._register_parent_method(parent_method)
         return self
 
@@ -148,8 +158,8 @@ class DSRG_FNO(Method):
             frozen_core_orbitals=self.frozen_core_orbitals,
             frozen_virtual_orbitals=self.frozen_virtual_orbitals,
             save_hbar=True,
+            do_compute_1rdm_vv=True,
         )(self.parent_method)
-        full._keep_amplitudes = True
         full.run()
 
         self.system = full.system
@@ -176,7 +186,7 @@ class DSRG_FNO(Method):
 
     def _truncate(self, pt2):
         """Rotate the virtual orbitals to natural orbitals and truncate."""
-        gamma = pt2.compute_unrelaxed_gamma_vv()
+        gamma = pt2.rdm1_vv
         mo_space = pt2.mo_space
         virt = mo_space.virt
         contig = pt2.mos.permute(mo_space.orig_to_contig)
@@ -187,6 +197,11 @@ class DSRG_FNO(Method):
         occ, U_no, _ = block_eigh(gamma, irreps)
         order = np.argsort(-occ, kind="stable")
         occ, U_no = occ[order], U_no[:, order]
+        if occ[-1] < 0:
+            logger.log_warning(
+                f"DSRG-FNO: {np.sum(occ < 0)} virtual natural orbitals have negative "
+                f"occupation numbers, the most negative {occ[-1]:.6e}."
+            )
         nkeep = _n_retained(
             occ,
             occupation_fraction=self.occupation_fraction,

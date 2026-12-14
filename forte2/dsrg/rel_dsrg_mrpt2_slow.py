@@ -201,14 +201,6 @@ class RelDSRG_MRPT2_Slow(DSRGBase):
         hbar2 *= 0.5
         self.hbar = DSRGHbar(self._E_dsrg_bare, hbar0, hbar1, hbar2)
 
-    def do_reference_relaxation(self):
-        self._build_hbar()
-        self.ci_solver.set_ints(self.hbar.hbar0, self.hbar.hbar1, self.hbar.hbar2)
-        self.ci_solver.run()
-        e_relaxed = self.ci_solver.compute_average_energy()
-        self.relax_eigvals = self.ci_solver.evals_flat.copy()
-        return e_relaxed
-
     def _build_tamps(self):
         t2 = dict()
 

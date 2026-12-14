@@ -129,8 +129,8 @@ class SADSRGBase(DSRGBase):
         }
         ints["eps"] = {x: self.eps[sl].copy() for x, sl in _sl.items()}
 
-        shift = self._hbar_shift
-        if shift is not None:
+        if self._parent_is_fno:
+            shift = self.parent_method.hbar_shift
             # The shift is an operator, so its energy follows the reference. It
             # equals shift.e_dsrg only for the reference the shift was built on.
             ints["E_shift"] = cas_energy_given_RDMs(
@@ -259,23 +259,16 @@ class SADSRGBase(DSRGBase):
         )
         hbar1, hbar2 = rotate_active_ints(_hbar1, _hbar2, self.Uactv)
 
-        shift = self._hbar_shift
-        if shift is not None:
+        if self._parent_is_fno:
+            shift = self.parent_method.hbar_shift
             e_dsrg += self.ints["E_shift"]
             hbar0 += shift.hbar0
             hbar1 += shift.hbar1
             hbar2 += shift.hbar2
         self.hbar = DSRGHbar(e_dsrg, hbar0, hbar1, hbar2)
 
-    def do_reference_relaxation(self):
-        self._build_hbar()
+    def _release_ints(self):
         # The integrals are rebuilt for the relaxed reference, so release them
         # before the CI solve rather than holding both sets at once.
         for key in ("F", "F0", "V", "B"):
             self.ints.pop(key)
-
-        self.ci_solver.set_ints(self.hbar.hbar0, self.hbar.hbar1, self.hbar.hbar2)
-        self.ci_solver.run()
-        e_relaxed = self.ci_solver.compute_average_energy()
-        self.relax_eigvals = self.ci_solver.evals_flat.copy()
-        return e_relaxed

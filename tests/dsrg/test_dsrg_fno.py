@@ -7,6 +7,15 @@ from forte2.dsrg.dsrg_fno import _n_retained
 from forte2.helpers.comparisons import approx, approx_abs, approx_vtight
 
 
+def _assert_relaxation_converged(dsrg):
+    """The last iteration's fixed- and relaxed-reference energies agree."""
+    assert dsrg.converged
+    niter = (dsrg.relax_energies != 0).any(axis=1).sum()
+    last = dsrg.relax_energies[niter - 1]
+    assert last[0] == approx(last[1])
+    assert dsrg.E_relaxed_ref == approx(last[1])
+
+
 def test_fno_mrpt3_n2_ss():
     """State-specific CAS(6,6) in D2h, where natural orbitals are formed per irrep."""
     system = System(
@@ -48,12 +57,7 @@ def test_fno_mrpt3_n2_ss():
         [-109.268952751638, -109.269001339644, -109.269001176337]
     )
     assert dsrg.E_relaxed_ref == approx(-109.269001174509)
-
-    assert dsrg.converged
-    niter = (dsrg.relax_energies != 0).any(axis=1).sum()
-    last = dsrg.relax_energies[niter - 1]
-    assert last[0] == approx(last[1])
-    assert dsrg.E_relaxed_ref == approx(last[1])
+    _assert_relaxation_converged(dsrg)
 
 
 def test_fno_mrpt3_n2_sa():
@@ -103,12 +107,7 @@ def test_fno_mrpt3_n2_sa():
     assert dsrg.relax_eigvals == approx(
         [-109.267873413165, -108.890016546339, -108.978034652576]
     )
-
-    assert dsrg.converged
-    niter = (dsrg.relax_energies != 0).any(axis=1).sum()
-    last = dsrg.relax_energies[niter - 1]
-    assert last[0] == approx(last[1])
-    assert dsrg.E_relaxed_ref == approx(last[1])
+    _assert_relaxation_converged(dsrg)
 
 
 def test_fno_mrpt3_hf_ss_cutoff():
@@ -150,12 +149,7 @@ def test_fno_mrpt3_hf_ss_cutoff():
         [-100.330661740298, -100.330151688203, -100.330126939427]
     )
     assert dsrg.E_relaxed_ref == approx(-100.330126124695)
-
-    assert dsrg.converged
-    niter = (dsrg.relax_energies != 0).any(axis=1).sum()
-    last = dsrg.relax_energies[niter - 1]
-    assert last[0] == approx(last[1])
-    assert dsrg.E_relaxed_ref == approx(last[1])
+    _assert_relaxation_converged(dsrg)
 
 
 def test_fno_mrpt3_h2o_sa_c2v():
@@ -204,20 +198,22 @@ def test_fno_mrpt3_h2o_sa_c2v():
     )
     assert dsrg.E_relaxed_ref == approx(-76.169608298063)
     assert dsrg.relax_eigvals == approx([-76.320805014492, -76.018411581635])
-
-    assert dsrg.converged
-    niter = (dsrg.relax_energies != 0).any(axis=1).sum()
-    last = dsrg.relax_energies[niter - 1]
-    assert last[0] == approx(last[1])
-    assert dsrg.E_relaxed_ref == approx(last[1])
+    _assert_relaxation_converged(dsrg)
 
 
-def test_fno_mrpt3_n2_ss_keep_all():
-    """Keeping every natural orbital is a rotation of the virtual space.
+def test_fno_n2_ss_limits():
+    """Two exact limits of the truncation, on one CAS(6,6) reference in D2h.
 
-    The correction must vanish and DSRG-MRPT3 must reproduce the untruncated
-    calculation of test_dsrg_mrpt3.py::test_sf_mrpt3_n2_ss, which also checks
-    that the frozen core set on DSRG_FNO reaches DSRG_MRPT3.
+    Keeping every natural orbital is a rotation of the virtual space: the
+    correction vanishes and DSRG-MRPT3 reproduces the untruncated calculation of
+    test_dsrg_mrpt3.py::test_sf_mrpt3_n2_ss, which also checks that the frozen
+    core set on DSRG_FNO reaches DSRG_MRPT3.
+
+    DSRG-MRPT2 at s1 on a truncated space plus the correction is full-space
+    DSRG-MRPT2, here with frozen virtuals. The identity holds for the unrelaxed
+    energy and, with one relaxation, for the relaxed energy, since the shifted
+    effective Hamiltonian is the full-space one. All three DSRG methods run on
+    one reference, which relaxation must leave untouched.
     """
     system = System(
         xyz="N 0.0 0.0 0.000\nN 0.0 0.0 2.074",
@@ -231,6 +227,7 @@ def test_fno_mrpt3_n2_ss_keep_all():
         states=State(nel=14, multiplicity=1, ms=0.0), core_orbitals=4, active_orbitals=6
     )
     mc = MCOptimizer(ci_solver, e_tol=1e-10, g_tol=1e-8)(rhf)
+
     fno = DSRG_FNO(
         flow_param=1.5,
         num_virtuals=18,
@@ -257,53 +254,39 @@ def test_fno_mrpt3_n2_ss_keep_all():
     )
     assert dsrg.E_relaxed_ref == approx(-109.265159054478)
 
-    # the frozen orbitals are DSRG_FNO's, and a DSRG method is not a reference
-    with pytest.raises(ValueError):
-        DSRG_MRPT3(frozen_core_orbitals=2)(fno)
-    with pytest.raises(TypeError):
-        DSRG_MRPT3()(dsrg)
-
-
-def test_fno_mrpt2_n2_ss_full_space():
-    """DSRG-MRPT2 at s1 on the truncated space plus the correction is full-space DSRG-MRPT2.
-
-    The identity holds for the unrelaxed energy and, with one relaxation, for the
-    relaxed energy, since the shifted effective Hamiltonian is the full-space one.
-    Both run on one reference, which the first relaxation must leave untouched.
-    """
-    system = System(
-        xyz="N 0.0 0.0 0.000\nN 0.0 0.0 2.074",
-        basis_set="cc-pVDZ",
-        auxiliary_basis_set="cc-pVTZ-JKFIT",
-        unit="bohr",
-        symmetry=True,
-    )
-    rhf = RHF(charge=0, e_tol=1e-12)(system)
-    ci_solver = CISolver(
-        states=State(nel=14, multiplicity=1, ms=0.0), core_orbitals=4, active_orbitals=6
-    )
-    mc = MCOptimizer(ci_solver, e_tol=1e-10, g_tol=1e-8)(rhf)
     full = DSRG_MRPT2(
         flow_param=1.5,
         frozen_core_orbitals=2,
+        frozen_virtual_orbitals=3,
         relax_reference="once",
     )(mc)
     full.run()
 
-    fno = DSRG_FNO(
+    fno_cut = DSRG_FNO(
         flow_param=1.5,
         occupation_cutoff=1e-3,
         frozen_core_orbitals=2,
+        frozen_virtual_orbitals=3,
     )(mc)
-    dsrg = DSRG_MRPT2(
+    pt2 = DSRG_MRPT2(
         flow_param=1.5,
         relax_reference="once",
-    )(fno)
-    dsrg.run()
+    )(fno_cut)
+    pt2.run()
 
-    assert fno.mo_space.nvirt == 14
-    assert dsrg.relax_energies[0, 0] == approx_vtight(full.relax_energies[0, 0])
-    assert dsrg.E_relaxed_ref == approx_vtight(full.E_relaxed_ref)
+    assert fno_cut.mo_space.nvirt == 13
+    assert fno_cut.mo_space.nfrozen_virtual == 5
+    assert pt2.relax_energies[0, 0] == approx_vtight(full.relax_energies[0, 0])
+    assert pt2.E_relaxed_ref == approx_vtight(full.E_relaxed_ref)
+
+    # the frozen orbitals are DSRG_FNO's, and neither a DSRG method nor a
+    # DSRG_FNO is a reference
+    with pytest.raises(ValueError):
+        DSRG_MRPT3(frozen_core_orbitals=2)(fno)
+    with pytest.raises(TypeError):
+        DSRG_MRPT3()(dsrg)
+    with pytest.raises(TypeError):
+        DSRG_FNO(num_virtuals=1)(fno)
 
 
 def test_fno_n_retained():
@@ -314,8 +297,10 @@ def test_fno_n_retained():
     # a fraction keeps them together: 6e-3 of 7.095e-3 reaches 0.8, 0.995e-3 joins
     assert _n_retained(occ, occupation_fraction=0.8) == 3
     assert _n_retained(occ, occupation_fraction=0.8, degeneracy_tol=0.0) == 2
-    assert _n_retained(occ, occupation_fraction=1.0) == 4
     with pytest.raises(ValueError):
         _n_retained(occ, occupation_cutoff=1e-2)
     with pytest.raises(ValueError):
         _n_retained(occ, num_virtuals=5)
+    # a fraction of 1 keeps everything, which needs no DSRG_FNO
+    with pytest.raises(ValueError):
+        DSRG_FNO(occupation_fraction=1.0)

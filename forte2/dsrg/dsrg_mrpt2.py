@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 
 import numpy as np
+from numpy.typing import NDArray
 
 from .sa_dsrg_base import SADSRGBase
 from .utils import compute_t2_block, renormalize_3index
@@ -30,7 +31,8 @@ class DSRG_MRPT2(SADSRGBase):
         The convergence tolerance for reference relaxation (in Hartree).
     save_hbar : bool, optional, default=False
         Build ``hbar`` even without reference relaxation.
-
+    do_compute_1rdm_vv : bool, optional, default=False
+        Build ``rdm1_vv`` during the energy evaluation.
     cumulant_approximation : {"full", "1-qdsrg", "2-qdsrg", "2p-qdsrg"}, optional
         Selects the active-space cumulants retained before semicanonicalization.
 
@@ -57,6 +59,9 @@ class DSRG_MRPT2(SADSRGBase):
     hbar : DSRGHbar | None
         The energy and active-space effective Hamiltonian, set after reference
         relaxation or with ``save_hbar``.
+    rdm1_vv : NDArray | None
+        The virtual-virtual block of the unrelaxed spin-summed 1-RDM, in the
+        semicanonical virtual basis, set with ``do_compute_1rdm_vv`` [7]_.
 
     References
     ----------
@@ -72,10 +77,13 @@ class DSRG_MRPT2(SADSRGBase):
            PRX Quantum 2023, 4, 020313.
     .. [6] S. Li, J. P. Misiewicz, and F. A. Evangelista, "Intruder-free cumulant-truncated driven similarity renormalization group second-order multireference perturbation theory",
            J. Chem. Phys. 2023, 159, 114106.
+    .. [7] C. Li, S. Mao, R. Huang, and F. A. Evangelista, "Frozen Natural Orbitals for the State-Averaged Driven Similarity Renormalization Group",
+           J. Chem. Theory Comput. 2024, 20, 4170-4181.
     """
 
-    # Keep the amplitudes of the last solve for compute_unrelaxed_gamma_vv
-    _keep_amplitudes: bool = field(init=False, default=False)
+    do_compute_1rdm_vv: bool = False
+
+    rdm1_vv: NDArray | None = field(init=False, default=None)
 
     def get_integrals(self):
         ints, cumulants = super().get_integrals()
@@ -95,8 +103,9 @@ class DSRG_MRPT2(SADSRGBase):
         F = self.ints["F"]
         V = {blk: self.ints["V"][blk] for blk in h.hp_2_small_labels}
         T1, T2, S2 = self._build_tamps(F, V)
-        if self._keep_amplitudes:
-            self.T1, self.T2, self.S2 = T1, T2, S2
+        if self.do_compute_1rdm_vv:
+            self.rdm1_vv = np.zeros((self.nvirt,) * 2)
+            self._accumulate_rdm1_vv(T1, T2, S2)
         # F and V become H1st + Hbar1st in place; V["aaaa"] stays bare
         self._renormalize(F, V, S2, add=True)
 
@@ -108,110 +117,20 @@ class DSRG_MRPT2(SADSRGBase):
         E += self._compute_pt2_energy_ccvv()
         E += self._compute_pt2_energy_cavv(form_hbar)
         E += self._compute_pt2_energy_ccav(form_hbar)
+        if self.do_compute_1rdm_vv:
+            # symmetric up to numerical noise
+            self.rdm1_vv = 0.5 * (self.rdm1_vv + self.rdm1_vv.T)
         return self.ints["E"] + E
 
-    def _compute_pt2_energy_ccvv(self):
-        # E += einsum("mnef,mnef->", V["ccvv"], S2["ccvv"]), one m at a time
-        E = 0.0
-        cvB = self.ints["B"]["cv"]
-        eps = self.ints["eps"]
-        V_m = np.empty((self.ncore, self.nvirt, self.nvirt))
-        S_m = np.empty((self.ncore, self.nvirt, self.nvirt))
+    def _accumulate_rdm1_vv(self, T1, T2, S2):
+        """Add the rdm1_vv terms of the stored amplitude blocks.
 
-        for m in range(self.ncore):
-            # V_m[n,f,e] = V[m,n,e,f]
-            np.einsum("eB,nfB->nfe", cvB[m], cvB, optimize=True, out=V_m)
-            np.multiply(V_m, 2.0, out=S_m)
-            S_m -= V_m.swapaxes(1, 2)
-
-            renormalize_3index(
-                V_m, S_m, eps["c"][m], eps["c"], eps["v"], eps["v"], self.flow_param
-            )
-
-            E += np.einsum("nfe,nfe->", V_m, S_m, optimize=True)
-        return E
-
-    def _compute_pt2_energy_cavv(self, form_hbar=False):
-        # E += einsum("muef,mvef,uv->", V["cavv"], S2["cavv"], gamma1), one m at
-        # a time. V and S2 carry the denominators of their own active index.
-        E = 0.0
-        vaB = self.ints["B"]["va"]
-        cvB = self.ints["B"]["cv"]
-        eps = self.ints["eps"]
-        # so that the denominator of V_m[e,f,u] is e_m - e_e - e_f + e_u
-        e_efu = (-eps["v"], eps["v"], -eps["a"])
-        V_m = np.empty((self.nvirt, self.nvirt, self.nact))
-        S_m = np.empty((self.nvirt, self.nvirt, self.nact))
-
-        for m in range(self.ncore):
-            # V_m[e,f,u] = V[m,u,e,f]
-            np.einsum("eB,fuB->efu", cvB[m], vaB, optimize=True, out=V_m)
-            np.multiply(V_m, 2.0, out=S_m)
-            S_m -= V_m.swapaxes(0, 1)
-
-            renormalize_3index(V_m, S_m, eps["c"][m], *e_efu, self.flow_param)
-
-            E += np.einsum(
-                "efu,efv,uv->", V_m, S_m, self.cumulants["gamma1"], optimize=True
-            )
-            if form_hbar:
-                self.hbar1 += 0.5 * np.einsum("efu,efv->vu", V_m, S_m, optimize=True)
-
-        return E
-
-    def _compute_pt2_energy_ccav(self, form_hbar=False):
-        # E += einsum("mnve,mnue,uv->", V["ccav"], S2["ccav"], eta1), one m at a
-        # time. V and S2 carry the denominators of their own active index.
-        E = 0.0
-        cvB = self.ints["B"]["cv"]
-        caB = self.ints["B"]["ca"]
-        eps = self.ints["eps"]
-        V_m = np.empty((self.ncore, self.nact, self.nvirt))
-        S_m = np.empty((self.ncore, self.nact, self.nvirt))
-
-        for m in range(self.ncore):
-            # V_m[n,u,e] = V[m,n,u,e] and S_m[n,u,e] = V[n,m,u,e]
-            np.einsum("uB,neB->nue", caB[m], cvB, optimize=True, out=V_m)
-            np.einsum("eB,nuB->nue", cvB[m], caB, optimize=True, out=S_m)
-            S_m *= -1.0
-            S_m += V_m
-            S_m += V_m
-
-            renormalize_3index(
-                V_m, S_m, eps["c"][m], eps["c"], eps["a"], eps["v"], self.flow_param
-            )
-
-            E += np.einsum(
-                "nve,nue,uv->", V_m, S_m, self.cumulants["eta1"], optimize=True
-            )
-            if form_hbar:
-                self.hbar1 -= 0.5 * np.einsum("nue,nve->uv", V_m, S_m, optimize=True)
-
-        return E
-
-    def compute_unrelaxed_gamma_vv(self):
-        """The virtual-virtual block of the unrelaxed spin-summed 1-RDM.
-
-        Returns
-        -------
-        NDArray
-            The (nvirt, nvirt) block, in the semicanonical virtual basis.
-
-        References
-        ----------
-        .. [1] C. Li, S. Mao, R. Huang, and F. A. Evangelista, "Frozen Natural Orbitals for the State-Averaged Driven Similarity Renormalization Group",
-               J. Chem. Theory Comput. 2024, 20, 4170-4181.
+        The ccvv, cavv and ccav terms are added by the streaming energy loops.
         """
-        if not self._keep_amplitudes:
-            raise RuntimeError(
-                "compute_unrelaxed_gamma_vv needs the amplitudes, which "
-                "DSRG_MRPT2 keeps only when DSRG_FNO builds it."
-            )
         g1 = self.cumulants["gamma1"]
         e1 = self.cumulants["eta1"]
         l2 = self.cumulants["lambda2"]
         l3 = self.cumulants["lambda3"]
-        T1, T2, S2 = self.T1, self.T2, self.S2
         # T2[xyev] and T2[uxie] blocks, from the pair symmetry T2[ijab] = T2[jiba]
         t_aava = T2["aaav"].transpose(1, 0, 3, 2)
         s_aava = S2["aaav"].transpose(1, 0, 3, 2)
@@ -223,7 +142,8 @@ class DSRG_MRPT2(SADSRGBase):
         def c(subscripts, *operands):
             return np.einsum(subscripts, *operands, optimize=True)
 
-        G = 2.0 * c("me,mf->ef", T1["cv"], T1["cv"])
+        G = self.rdm1_vv
+        G += 2.0 * c("me,mf->ef", T1["cv"], T1["cv"])
         G += c("ue,vf,uv->ef", T1["av"], T1["av"], g1)
         G += c("ue,xyfv,uvxy->ef", T1["av"], t_aava, l2)
         G += c("xf,uvey,uvxy->ef", T1["av"], t_aava, l2)
@@ -243,80 +163,105 @@ class DSRG_MRPT2(SADSRGBase):
         G -= 0.5 * c("vwey,xzfu,wz,uvyx->ef", t_aava, t_aava, g1, l2)
         G += c("uvez,xyfw,xyzuwv->ef", t_aava, t_aava, l3)
 
-        G += self._gamma_vv_ccvv()
-        G += self._gamma_vv_cavv()
-        G += self._gamma_vv_ccav()
-
-        # symmetric up to numerical noise
-        return 0.5 * (G + G.T)
-
-    def _gamma_vv_ccvv(self):
-        # 2 T2[mnac] S2[mnbc], one m at a time
-        G = np.zeros((self.nvirt,) * 2)
+    def _compute_pt2_energy_ccvv(self):
+        # E += einsum("mnef,mnef->", V["ccvv"], S2["ccvv"]), one m at a time
+        E = 0.0
         cvB = self.ints["B"]["cv"]
         eps = self.ints["eps"]
-        T_m = np.empty((self.ncore, self.nvirt, self.nvirt))
-        for m in range(self.ncore):
-            # T_m[n,e,f] = T2[m,n,e,f]
-            np.einsum("eB,nfB->nef", cvB[m], cvB, optimize=True, out=T_m)
-            compute_t2_block(
-                T_m[None],
-                eps["c"][m : m + 1],
-                eps["c"],
-                eps["v"],
-                eps["v"],
-                self.flow_param,
-            )
-            S_m = 2.0 * T_m - T_m.swapaxes(1, 2)
-            G += 2.0 * np.einsum("nac,nbc->ab", T_m, S_m, optimize=True)
-        return G
+        e_nfe = (eps["c"], eps["v"], eps["v"])
+        V_m = np.empty((self.ncore, self.nvirt, self.nvirt))
+        S_m = np.empty((self.ncore, self.nvirt, self.nvirt))
+        T_m = np.empty_like(V_m) if self.do_compute_1rdm_vv else None
 
-    def _gamma_vv_cavv(self):
-        # (T2[muac] S2[mvbc] + T2[muca] S2[mvcb]) gamma1[uv], one m at a time
-        G = np.zeros((self.nvirt,) * 2)
-        cvB = self.ints["B"]["cv"]
+        for m in range(self.ncore):
+            # V_m[n,f,e] = V[m,n,e,f]
+            np.einsum("eB,nfB->nfe", cvB[m], cvB, optimize=True, out=V_m)
+            if T_m is not None:
+                np.copyto(T_m, V_m)
+                compute_t2_block(
+                    T_m[None], eps["c"][m : m + 1], *e_nfe, self.flow_param
+                )
+            np.multiply(V_m, 2.0, out=S_m)
+            S_m -= V_m.swapaxes(1, 2)
+
+            renormalize_3index(V_m, S_m, eps["c"][m], *e_nfe, self.flow_param)
+
+            E += np.einsum("nfe,nfe->", V_m, S_m, optimize=True)
+            if T_m is not None:
+                # rdm1_vv[ab] += 2 T2[mnac] S2[mnbc]
+                self.rdm1_vv += 2.0 * np.einsum("nca,ncb->ab", T_m, S_m, optimize=True)
+        return E
+
+    def _compute_pt2_energy_cavv(self, form_hbar=False):
+        # E += einsum("muef,mvef,uv->", V["cavv"], S2["cavv"], gamma1), one m at
+        # a time. V and S2 carry the denominators of their own active index.
+        E = 0.0
         vaB = self.ints["B"]["va"]
+        cvB = self.ints["B"]["cv"]
         eps = self.ints["eps"]
         g1 = self.cumulants["gamma1"]
-        T_m = np.empty((self.nact, self.nvirt, self.nvirt))
-        for m in range(self.ncore):
-            # T_m[u,e,f] = T2[m,u,e,f]
-            np.einsum("eB,fuB->uef", cvB[m], vaB, optimize=True, out=T_m)
-            compute_t2_block(
-                T_m[None],
-                eps["c"][m : m + 1],
-                eps["a"],
-                eps["v"],
-                eps["v"],
-                self.flow_param,
-            )
-            S_m = 2.0 * T_m - T_m.swapaxes(1, 2)
-            G += np.einsum("uac,vbc,uv->ab", T_m, S_m, g1, optimize=True)
-            G += np.einsum("uca,vcb,uv->ab", T_m, S_m, g1, optimize=True)
-        return G
+        # so that the denominator of V_m[e,f,u] is e_m - e_e - e_f + e_u
+        e_efu = (-eps["v"], eps["v"], -eps["a"])
+        V_m = np.empty((self.nvirt, self.nvirt, self.nact))
+        S_m = np.empty((self.nvirt, self.nvirt, self.nact))
+        T_m = np.empty_like(V_m) if self.do_compute_1rdm_vv else None
 
-    def _gamma_vv_ccav(self):
-        # T2[mnva] S2[mnub] eta1[uv], one m at a time
-        G = np.zeros((self.nvirt,) * 2)
+        for m in range(self.ncore):
+            # V_m[e,f,u] = V[m,u,e,f]
+            np.einsum("eB,fuB->efu", cvB[m], vaB, optimize=True, out=V_m)
+            if T_m is not None:
+                np.copyto(T_m, V_m)
+                compute_t2_block(
+                    T_m[None], eps["c"][m : m + 1], *e_efu, self.flow_param
+                )
+            np.multiply(V_m, 2.0, out=S_m)
+            S_m -= V_m.swapaxes(0, 1)
+
+            renormalize_3index(V_m, S_m, eps["c"][m], *e_efu, self.flow_param)
+
+            E += np.einsum("efu,efv,uv->", V_m, S_m, g1, optimize=True)
+            if form_hbar:
+                self.hbar1 += 0.5 * np.einsum("efu,efv->vu", V_m, S_m, optimize=True)
+            if T_m is not None:
+                # rdm1_vv[ab] += (T2[muac] S2[mvbc] + T2[muca] S2[mvcb]) gamma1[uv]
+                self.rdm1_vv += np.einsum("acu,bcv,uv->ab", T_m, S_m, g1, optimize=True)
+                self.rdm1_vv += np.einsum("cau,cbv,uv->ab", T_m, S_m, g1, optimize=True)
+
+        return E
+
+    def _compute_pt2_energy_ccav(self, form_hbar=False):
+        # E += einsum("mnve,mnue,uv->", V["ccav"], S2["ccav"], eta1), one m at a
+        # time. V and S2 carry the denominators of their own active index.
+        E = 0.0
         cvB = self.ints["B"]["cv"]
         caB = self.ints["B"]["ca"]
         eps = self.ints["eps"]
         e1 = self.cumulants["eta1"]
-        T_m = np.empty((self.ncore, self.nact, self.nvirt))
-        X_m = np.empty((self.ncore, self.nact, self.nvirt))
+        e_nue = (eps["c"], eps["a"], eps["v"])
+        V_m = np.empty((self.ncore, self.nact, self.nvirt))
+        S_m = np.empty((self.ncore, self.nact, self.nvirt))
+        T_m = np.empty_like(V_m) if self.do_compute_1rdm_vv else None
+
         for m in range(self.ncore):
-            # T_m[n,u,e] = T2[m,n,u,e] and X_m[n,u,e] = T2[n,m,u,e]
-            np.einsum("uB,neB->nue", caB[m], cvB, optimize=True, out=T_m)
-            np.einsum("eB,nuB->nue", cvB[m], caB, optimize=True, out=X_m)
-            for t in (T_m, X_m):
+            # V_m[n,u,e] = V[m,n,u,e] and S_m[n,u,e] = V[n,m,u,e]
+            np.einsum("uB,neB->nue", caB[m], cvB, optimize=True, out=V_m)
+            np.einsum("eB,nuB->nue", cvB[m], caB, optimize=True, out=S_m)
+            if T_m is not None:
+                np.copyto(T_m, V_m)
                 compute_t2_block(
-                    t[None],
-                    eps["c"][m : m + 1],
-                    eps["c"],
-                    eps["a"],
-                    eps["v"],
-                    self.flow_param,
+                    T_m[None], eps["c"][m : m + 1], *e_nue, self.flow_param
                 )
-            S_m = 2.0 * T_m - X_m
-            G += np.einsum("nva,nub,uv->ab", T_m, S_m, e1, optimize=True)
-        return G
+            S_m *= -1.0
+            S_m += V_m
+            S_m += V_m
+
+            renormalize_3index(V_m, S_m, eps["c"][m], *e_nue, self.flow_param)
+
+            E += np.einsum("nve,nue,uv->", V_m, S_m, e1, optimize=True)
+            if form_hbar:
+                self.hbar1 -= 0.5 * np.einsum("nue,nve->uv", V_m, S_m, optimize=True)
+            if T_m is not None:
+                # rdm1_vv[ab] += T2[mnva] S2[mnub] eta1[uv]
+                self.rdm1_vv += np.einsum("nva,nub,uv->ab", T_m, S_m, e1, optimize=True)
+
+        return E
