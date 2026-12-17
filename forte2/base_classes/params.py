@@ -206,8 +206,8 @@ class DMRGParams(ParamsBase):
     """
     Parameters for the DMRG solver.
 
-    The per-sweep schedules ``bond_dims``, ``noises``, and ``davidson_tols`` are padded to
-    ``n_sweeps`` by repeating their last entry.
+    The per-sweep schedules ``bond_dims``, ``noises``, and ``davidson_tols`` are cut to
+    ``n_sweeps`` entries, or padded to it by repeating their last entry.
 
     Parameters
     ----------
@@ -308,9 +308,8 @@ class DMRGParams(ParamsBase):
             raise ValueError(f"random_seed must be >= 1, got {self.random_seed}.")
         if self.stack_memory < 1:
             raise ValueError(f"stack_memory must be >= 1, got {self.stack_memory}.")
-        # if n_sweeps > length of any of these, pad them with their last entries
         for name in ("bond_dims", "noises", "davidson_tols"):
-            schedule = list(getattr(self, name))
+            schedule = list(getattr(self, name))[: self.n_sweeps]
             schedule += [schedule[-1]] * (self.n_sweeps - len(schedule))
             setattr(self, name, schedule)
 

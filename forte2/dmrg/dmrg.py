@@ -264,7 +264,7 @@ class _DMRGSingleStateSolver:
         stay at their final values.
         """
         p = self.dmrg_params
-        schedule = list(zip(p.bond_dims, p.noises, p.davidson_tols))[: p.n_sweeps]
+        schedule = list(zip(p.bond_dims, p.noises, p.davidson_tols))
         start = len(schedule) - 1
         while start > 0 and schedule[start - 1] == schedule[-1]:
             start -= 1
