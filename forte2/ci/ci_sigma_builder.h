@@ -30,6 +30,9 @@ enum class CIAlgorithm {
     Harrison_Zarrabian // Harrison-Zarrabian algorithm; does not require the stronger V symmetry.
 };
 
+/// @brief Compute sigma vectors and reduced density matrices for nonrelativistic CI.
+/// @details This class uses the determinant space in CIStrings and stores the integrals and
+/// work buffers for the Harrison-Zarrabian or Knowles-Handy algorithm.
 class CISigmaBuilder {
   public:
     // == Class Constructor ==
@@ -290,7 +293,6 @@ class CISigmaBuilder {
     mutable double haaaa_timer_ = 0.0;
     mutable double haabb_timer_ = 0.0;
     mutable double hbbbb_timer_ = 0.0;
-    mutable double rdm1_timer_ = 0.0;
     mutable double rdm2_aa_timer_ = 0.0;
     mutable double rdm2_ab_timer_ = 0.0;
     mutable int build_count_ = 0;
@@ -377,21 +379,10 @@ class CISigmaBuilder {
     size_t acquire_local_Kblock_buffers(std::vector<double>& Kblock1, std::vector<double>& Kblock2,
                                         size_t nrows, size_t ncols) const;
 
-    /// Contract signed left and right K-blocks over composite alpha/beta hole strings.
-    /// AlphaHoles and BetaHoles select the one- or two-hole substitutions of each spin.
-    template <typename AlphaHoles, typename BetaHoles>
+    /// Contract signed left and right K-blocks over the shared alpha/beta hole strings.
+    template <size_t AlphaRank, size_t BetaRank>
     void contract_mixed_spin_rdm(np_vector C_left, np_vector C_right, double* rdm_data,
-                                 const CIOrbitalIrrepBlocks& rows, std::string_view rdm_name) const;
+                                 const CIOrbitalIrrepBlocks& orbitals) const;
 };
-
-[[nodiscard]] std::span<double> gather_block(std::span<double> source, std::span<double> dest,
-                                             Spin spin, const CIStrings& lists, int class_Ia,
-                                             int class_Ib);
-
-void zero_block(std::span<double> dest, Spin spin, const CIStrings& lists, int class_Ia,
-                int class_Ib);
-
-void scatter_block(std::span<double> source, std::span<double> dest, Spin spin,
-                   const CIStrings& lists, int class_Ia, int class_Ib);
 
 } // namespace forte2

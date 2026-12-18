@@ -59,7 +59,9 @@ Generalized active spaces
     The irrep of the determinants.
 
 ``orbital_symmetry``
-    One list per GAS space, holding the irrep of each orbital in that space. Orbitals are numbered consecutively across spaces, and up to six spaces are supported.
+    One list per GAS space, holding the irrep of each orbital in that space. Orbitals are
+    numbered consecutively across spaces. Empty lists preserve their GAS slot in the occupation
+    bounds.
 
 ``gas_min``, ``gas_max``
     The minimum and maximum number of electrons, alpha and beta combined, in each space. An empty list leaves every space unrestricted.
