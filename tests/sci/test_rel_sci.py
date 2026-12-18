@@ -444,3 +444,57 @@ def test_rel_sci_pt2_split_is_independent_of_var_threshold():
     for var_threshold in (1e-3, 1e-4, 1e-5, 1e-7, 0.0):
         var, pt = probe(var_threshold)
         assert var + pt == approx(ref_pt)
+
+
+def test_rel_sci_selection_is_independent_of_pt2_threshold():
+    """
+    A determinant enters the variational space when one of its connections exceeds
+    var_threshold, so the determinants that a sweep promotes cannot depend on a pt2_threshold
+    that is not larger than var_threshold. The solver relies on this to select at
+    var_threshold in every cycle and to compute the PT2 correction only once.
+    """
+    xyz = """
+        O 0.0000000 0.0000000 -0.0655905
+        H 0.0000000 -0.7578344 0.5203775
+        H 0.0000000  0.7578344 0.5203775
+        """
+    system = System(xyz=xyz, basis_set="6-31g", auxiliary_basis_set="cc-pVTZ-JKFIT")
+    ghf = GHF(charge=0, e_tol=1e-12)(system)
+
+    sci = CI(
+        RelSelectedCISolver(
+            nel=10,
+            active_orbitals=list(range(26)),
+            sci_params=SelectedCIParams(
+                selection_algorithm="hbci",
+                var_threshold=1e-3,
+                pt2_threshold=1e-3,
+                maxcycle=2,
+            ),
+        )
+    )(ghf)
+    sci.run()
+
+    # Freeze the variational space and its coefficients,
+    # then run selection at a tighter eps_var and different eps_pt2
+    var_threshold = 2e-4
+    worker = sci.ci_solver.sub_solvers[0]
+    dets = worker.dets
+    c = worker.evecs
+    energies = np.ascontiguousarray(np.asarray(worker.evals).real)
+
+    def promoted(select, pt2_threshold):
+        helper = RelSelectedCIHelper(
+            worker.norb, dets, c, worker.ints.E, worker.ints.H, worker.ints.V, 0
+        )
+        helper.set_energies(energies)
+        getattr(helper, select)(
+            var_threshold=var_threshold, pt2_threshold=pt2_threshold
+        )
+        return set(helper.dets()) - set(dets)
+
+    for select in ("select_hbci", "select_hbci_ref"):
+        ref = promoted(select, var_threshold)
+        assert len(ref) > 0
+        for pt2_threshold in (1e-5, 1e-7):
+            assert promoted(select, pt2_threshold) == ref
