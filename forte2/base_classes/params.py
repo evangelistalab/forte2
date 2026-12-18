@@ -410,6 +410,7 @@ class SelectedCIParams(ParamsBase):
         The threshold for including determinants in the variational space based on their contribution to the wavefunction.
     pt2_threshold: float, optional, default=1e-8
         The threshold for including determinants in the perturbative correction based on their second-order energy contribution.
+        By default it is applied once, in the final cycle (see `pt2_every_cycle`).
     selection_algorithm: str, optional, default="hbci"
         The algorithm used for selecting determinants. Options are "hbci" and "hbci_ref".
     guess_occ_window: int, optional, default=2
@@ -463,6 +464,13 @@ class SelectedCIParams(ParamsBase):
     pt2_regularizer_strength: float, optional, default=0.0
         The strength of the PT2 regularization.
         Note that the interpretation of this parameter depends on the choice of pt2_regularizer (see above).
+    pt2_every_cycle: bool, optional, default=False
+        Whether every selection cycle also computes the PT2 correction.
+        If False, a cycle only looks for the determinants to add: it screens connections at
+        ``max(var_threshold, pt2_threshold)``, and the PT2 correction is computed once, in the final cycle, at `pt2_threshold`.
+        The determinants selected and the final energies are the same either way, because a determinant
+        enters the variational space only through a connection above `var_threshold`.
+        If True, every cycle screens at `pt2_threshold` and reports a PT2-corrected energy, at the cost of one full PT2 sweep per cycle.
     """
 
     maxcycle: int = 15
@@ -484,6 +492,7 @@ class SelectedCIParams(ParamsBase):
     energy_shift: float = None
     pt2_regularizer: Literal["none", "shift", "dsrg"] = "none"
     pt2_regularizer_strength: float = 0.0
+    pt2_every_cycle: bool = False
 
     def __post_init__(self):
         super().__post_init__()

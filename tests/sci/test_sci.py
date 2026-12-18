@@ -1113,3 +1113,99 @@ def test_sci_pt2_split_is_independent_of_var_threshold():
     for var_threshold in (1e-3, 1e-4, 1e-5, 1e-7, 0.0):
         var, pt = probe(var_threshold)
         assert var + pt == approx(ref_pt)
+
+
+def test_sci_selection_is_independent_of_pt2_threshold():
+    """
+    A determinant enters the variational space when one of its connections exceeds
+    var_threshold, so the determinants that a sweep promotes cannot depend on a pt2_threshold
+    that is not larger than var_threshold. The solver relies on this to select at
+    var_threshold in every cycle and to compute the PT2 correction only once.
+    """
+    xyz = """
+        O 0.0000000 0.0000000 -0.0655905
+        H 0.0000000 -0.7578344 0.5203775
+        H 0.0000000  0.7578344 0.5203775
+        """
+    system = System(xyz=xyz, basis_set="6-31g", auxiliary_basis_set="cc-pVTZ-JKFIT")
+    rhf = RHF(charge=0, e_tol=1e-12)(system)
+
+    sci = CI(
+        SelectedCISolver(
+            states=State(nel=10, multiplicity=1, ms=0.0),
+            active_orbitals=list(range(13)),
+            sci_params=SelectedCIParams(
+                selection_algorithm="hbci",
+                var_threshold=1e-3,
+                pt2_threshold=1e-3,
+                maxcycle=2,
+            ),
+        )
+    )(rhf)
+    sci.run()
+
+    # Freeze the variational space and its coefficients,
+    # then run selection at a tighter eps_var and different eps_pt2
+    var_threshold = 1e-4
+    worker = sci.ci_solver.sub_solvers[0]
+    dets = worker.dets
+    c = worker.evecs
+    energies = np.ascontiguousarray(np.asarray(worker.evals).real)
+
+    def promoted(select, pt2_threshold):
+        helper = SelectedCIHelper(
+            worker.norb, dets, c, worker.ints.E, worker.ints.H, worker.ints.V, 0
+        )
+        helper.set_energies(energies)
+        getattr(helper, select)(
+            var_threshold=var_threshold, pt2_threshold=pt2_threshold
+        )
+        return set(helper.dets()) - set(dets)
+
+    for select in ("select_hbci", "select_hbci_ref"):
+        ref = promoted(select, var_threshold)
+        assert len(ref) > 0
+        for pt2_threshold in (1e-6, 1e-9, 0.0):
+            assert promoted(select, pt2_threshold) == ref
+
+
+@pytest.mark.parametrize("selection_algorithm", ["hbci", "hbci_ref"])
+def test_sci_pt2_every_cycle_gives_same_result(selection_algorithm):
+    """
+    Computing the PT2 correction once, after the variational space has converged, must select
+    the same determinants and give the same energies as computing it in every cycle.
+    """
+    xyz = """
+        O 0.0000000 0.0000000 -0.0655905
+        H 0.0000000 -0.7578344 0.5203775
+        H 0.0000000  0.7578344 0.5203775
+        """
+    system = System(xyz=xyz, basis_set="6-31g", auxiliary_basis_set="cc-pVTZ-JKFIT")
+    rhf = RHF(charge=0, e_tol=1e-12)(system)
+
+    def run(pt2_every_cycle):
+        sci = CI(
+            SelectedCISolver(
+                states=State(nel=10, multiplicity=1, ms=0.0),
+                active_orbitals=list(range(13)),
+                sci_params=SelectedCIParams(
+                    selection_algorithm=selection_algorithm,
+                    var_threshold=1e-3,
+                    pt2_threshold=1e-8,
+                    pt2_every_cycle=pt2_every_cycle,
+                ),
+            )
+        )(rhf)
+        sci.run()
+        return sci
+
+    once = run(pt2_every_cycle=False)
+    every = run(pt2_every_cycle=True)
+
+    dets_once = set(once.ci_solver.sub_solvers[0].dets)
+    dets_every = set(every.ci_solver.sub_solvers[0].dets)
+    assert len(dets_once) > 1
+    assert dets_once == dets_every
+    assert once.E_ci[0] == pytest.approx(every.E_ci[0], abs=1e-9)
+    assert once.ci_solver.E_pt2[0] == pytest.approx(every.ci_solver.E_pt2[0], abs=1e-9)
+    assert every.ci_solver.E_pt2[0] < -1e-4
