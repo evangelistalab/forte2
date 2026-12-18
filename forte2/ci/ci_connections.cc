@@ -105,6 +105,7 @@ const auto& CIConnections::hole_substitutions(Spin spin, int string_class) {
 
     const auto& holes = lists_.strings(spin, NHoles);
     const auto& strings = lists_.strings(spin);
+    const int nirrep = lists_.nirrep();
     std::vector<std::pair<int, HoleSubstitutions<NHoles>>> entries;
 
     // Visit the removed electrons in GAS order to generate each occupation only once.
@@ -112,7 +113,7 @@ const auto& CIConnections::hole_substitutions(Spin spin, int string_class) {
     const auto append = [&](this const auto& self, size_t remaining, size_t first) -> void {
         if (remaining == 0) {
             const int first_class = holes.find_class(occupation, 0).value();
-            for (int h = 0; h < lists_.nirrep(); ++h) {
+            for (int h = 0; h < nirrep; ++h) {
                 const int hole_class = first_class + h;
                 if (holes.size(hole_class) == 0)
                     continue;
