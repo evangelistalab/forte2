@@ -272,3 +272,52 @@ def test_gas_sigma_more_than_six_spaces(algorithm):
     rules = SlaterRules(norb, energy, H, V)
     expected = make_hamiltonian_matrix(lists.make_determinants(), rules) @ basis
     np.testing.assert_allclose(sigma, expected, atol=1e-11, rtol=1e-12)
+
+    # Reuse the connections and the selected orbital rows with new integral values.
+    builder.set_Hamiltonian(energy, 2 * H, 2 * V)
+    builder.Hamiltonian(basis, sigma)
+    np.testing.assert_allclose(
+        sigma, 2 * expected - energy * basis, atol=1e-11, rtol=1e-12
+    )
+
+
+@pytest.mark.parametrize("na, nb", [(1, 6), (6, 1)])
+def test_hz_splits_spectator_strings(na, nb):
+    """One MiB cannot hold all 5005 spectators for a single hole string."""
+    norb = 15
+    lists = CIStrings(na, nb, 0, [[0] * norb], [], [])
+    builder = CISigmaBuilder(lists, 0.0, np.eye(norb), np.zeros((norb,) * 4), 0, "hz")
+    builder.set_memory(1)
+    basis = np.random.default_rng(12).normal(size=lists.ndet)
+    sigma = np.zeros_like(basis)
+    builder.sigma_one_electron(basis, sigma)
+    np.testing.assert_allclose(sigma, (na + nb) * basis, atol=1e-12, rtol=1e-12)
+
+
+@pytest.mark.parametrize("algorithm", ["hz", "kh", "spinor"])
+def test_parallel_sigma_matches_serial(monkeypatch, algorithm):
+    """Exercise parallel gather and scatter with a partial final block."""
+    rng = np.random.default_rng(42)
+    if algorithm == "spinor":
+        norb = 17
+        lists = CIStrings(9, 0, 0, [[0] * norb], [], [])
+        H, V = _random_complex_integrals(rng, norb, symmetric_H=True)
+        builder = RelCISigmaBuilder(lists, 0.37, H, V, 0, "hz")
+        builder.set_memory(70)
+        basis = rng.normal(size=lists.ndet) + 1j * rng.normal(size=lists.ndet)
+    else:
+        norb = 10
+        lists = CIStrings(5, 5, 0, [[0] * norb], [], [])
+        H, V = _random_real_integrals(rng, norb, symmetric_H=True)
+        builder = CISigmaBuilder(lists, 0.37, H, V, 0, algorithm)
+        builder.set_memory(28)
+        basis = rng.normal(size=lists.ndet)
+
+    basis /= np.linalg.norm(basis)
+    serial = np.empty_like(basis)
+    parallel = np.empty_like(basis)
+    monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "1")
+    builder.Hamiltonian(basis, serial)
+    monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
+    builder.Hamiltonian(basis, parallel)
+    np.testing.assert_allclose(parallel, serial, atol=1e-12, rtol=1e-12)

@@ -12,6 +12,8 @@
 #include "helpers/spin.h"
 
 #include "ci/ci_strings.h"
+#include "ci/ci_workspace.h"
+#include "ci/ci_connections.h"
 #include "ci/ci_orbital_blocks.h"
 #include "determinant/slater_rules.h"
 #include "determinant/ci_spin_adapter.h"
@@ -32,7 +34,7 @@ enum class CIAlgorithm {
 
 /// @brief Compute sigma vectors and reduced density matrices for nonrelativistic CI.
 /// @details This class uses the determinant space in CIStrings and stores the integrals and
-/// work buffers for the Harrison-Zarrabian or Knowles-Handy algorithm.
+/// contraction buffers for the Harrison-Zarrabian or Knowles-Handy algorithm.
 class CISigmaBuilder {
   public:
     // == Class Constructor ==
@@ -43,8 +45,8 @@ class CISigmaBuilder {
 
     // == Class Public Functions ==
 
-    /// @brief Set the memory size for temporary buffers in bytes. Use before calling Hamiltonian().
-    /// @param mb Memory size in megabytes (default is 1 GB)
+    /// @brief Set the contraction buffer limit in MiB. Use before calling Hamiltonian().
+    /// @param mb Memory size in MiB (default is 1024 MiB)
     void set_memory(int mb);
 
     /// @brief Get the name of the current sigma build algorithm
@@ -284,8 +286,6 @@ class CISigmaBuilder {
     double E_;
     /// @brief Object for computing the energy and Slater determinants
     SlaterRules slater_rules_;
-    /// @brief Memory size for temporary buffers in bytes (default 1 GB)
-    size_t memory_size_ = 1073741824;
     /// @brief logging level for the class
     int log_level_ = 3;
 
@@ -293,25 +293,18 @@ class CISigmaBuilder {
     mutable double haaaa_timer_ = 0.0;
     mutable double haabb_timer_ = 0.0;
     mutable double hbbbb_timer_ = 0.0;
-    mutable double rdm2_aa_timer_ = 0.0;
-    mutable double rdm2_ab_timer_ = 0.0;
     mutable int build_count_ = 0;
 
     // == Class Private Functions/Data ==
 
     /// @brief Temporary vectors used for gathering and scattering blocks of the CI matrix
     /// These vectors are allocated when the class is constructed and resized as needed
-    mutable std::vector<double> TR;
-    mutable std::vector<double> TL;
+    mutable std::vector<double> ket_transpose_;
+    mutable std::vector<double> bra_transpose_;
 
-    /// @brief Temporary vectors used to store blocks of data of the form
-    /// L(op,K,L) = <K|op|I> C_{IL}
-    /// where `op` is an operator, K is a state in N, N-1, or N-2 electron strings
-    /// while I and L are alpha/beta string
-    /// These vectors are allocated on the first call to the Hamiltonian function
-    /// and resized as needed
-    mutable std::vector<double> Kblock1_;
-    mutable std::vector<double> Kblock2_;
+    /// Connection tables depend only on the CI space. The workspace is reused across calls.
+    mutable CIConnections connections_{lists_};
+    mutable CIWorkspace<double> workspace_;
 
     /// @brief Scalar contribution to the sigma vector |sigma> = E |basis>
     void H0(std::span<double> basis, std::span<double> sigma) const;
@@ -331,13 +324,13 @@ class CISigmaBuilder {
     void update_v_hz(np_tensor4& V);
 
     /// @brief  One-electron contribution to the sigma vector |sigma> = H |basis>
-    /// @param alpha If true, compute the alpha contribution, otherwise the beta
+    /// @param spin Spin of the active strings.
     /// @param h The one-electron integrals
     void H1_hz(std::span<double> basis, std::span<double> sigma, Spin spin,
                std::span<double> h) const;
 
     /// @brief  Two-electron same-spin contribution to the sigma vector |sigma> = H |basis>
-    /// @param alpha If true, compute the alpha contribution, otherwise the beta
+    /// @param spin Spin of the active strings.
     void H2_hz_same_spin(std::span<double> basis, std::span<double> sigma, Spin spin) const;
 
     /// @brief  Two-electron mixed-spin contribution to the sigma vector |sigma> = H |basis>
@@ -350,12 +343,12 @@ class CISigmaBuilder {
     // Modified one-electron integrals used in the Knowles-Handy algorithm
     mutable std::vector<double> h_kh;
     // Modified two-electron integrals used in the Knowles-Handy algorithm
-    mutable std::vector<double> v_ijkl_hk;
+    mutable std::vector<double> v_ijkl_kh;
 
     /// @brief Rebuild h_kh from H and V. Mixes both, so set_Hamiltonian requires both to be
     /// given together whenever this algorithm is active.
     void update_h_kh(np_matrix& H, np_tensor4& V);
-    /// @brief Rebuild v_ijkl_hk from V. Depends only on V.
+    /// @brief Rebuild v_ijkl_kh from V. Depends only on V.
     void update_v_kh(np_tensor4& V);
 
     /// @brief Builds the one-electron contribution to the sigma vector using the Knowles-Handy
@@ -366,21 +359,8 @@ class CISigmaBuilder {
     /// algorithm.
     void H2_kh(std::span<double> basis, std::span<double> sigma) const;
 
-    /// @brief Get the spans of the Kblock buffers for a given number of rows and columns
-    /// @param nrows The number of rows in the block
-    /// @param ncols The number of columns in the block
-    /// @return A tuple containing the spans of the Kblock buffers and the number of columns
-    ///         that fit in each buffer
-    std::tuple<std::span<double>, std::span<double>, size_t> get_Kblock_spans(size_t nrows,
-                                                                              size_t ncols) const;
-
-    /// @brief Acquire call-local K-block buffers subject to the CI builder memory limit.
-    /// @return The number of columns that fit in each buffer.
-    size_t acquire_local_Kblock_buffers(std::vector<double>& Kblock1, std::vector<double>& Kblock2,
-                                        size_t nrows, size_t ncols) const;
-
-    /// Contract signed left and right K-blocks over the shared alpha/beta hole strings.
-    template <size_t AlphaRank, size_t BetaRank>
+    /// Contract signed left and right intermediates over the shared alpha/beta hole strings.
+    template <size_t NAlphaHoles, size_t NBetaHoles>
     void contract_mixed_spin_rdm(np_vector C_left, np_vector C_right, double* rdm_data,
                                  const CIOrbitalIrrepBlocks& orbitals) const;
 };

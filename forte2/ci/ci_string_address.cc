@@ -20,7 +20,8 @@ size_t checked_ci_sum(size_t a, size_t b) {
     return a + b;
 }
 
-GASStringBasis::GASStringBasis(int symmetry, const std::vector<std::vector<int>>& orbital_symmetry) {
+GASStringBasis::GASStringBasis(int symmetry,
+                               const std::vector<std::vector<int>>& orbital_symmetry) {
     if (symmetry < 0)
         throw std::invalid_argument("CIStrings: The target irrep must be non-negative.");
     int max_irrep = symmetry;
@@ -75,8 +76,8 @@ void GASStringBasis::prepare(std::span<const occupation_t> occupations) {
                 local.addresses.emplace(string, address);
                 sector.strings.push_back(string);
                 if (track_order) {
-                    sector.positions.push_back(local.in_order.size());
-                    local.in_order.push_back(address);
+                    sector.lexicographic_positions.push_back(local.ordered_addresses.size());
+                    local.ordered_addresses.push_back(address);
                 }
             } while (std::next_permutation(std::next(string.begin(), begin),
                                            std::next(string.begin(), end)));
@@ -115,9 +116,10 @@ void GASStringBasis::prepare_substitutions() {
     }
 }
 
-StringAddress::StringAddress(std::shared_ptr<const GASStringBasis> basis,
+StringAddress::StringAddress(const std::shared_ptr<GASStringBasis>& basis,
                              std::vector<occupation_t> occupations)
-    : basis_(std::move(basis)), occupations_(std::move(occupations)) {
+    : basis_(basis), occupations_(std::move(occupations)) {
+    basis->prepare(occupations_);
     const auto ngas = basis_->ngas();
     const int nirrep = basis_->nirrep();
     const size_t nclasses = checked_ci_product(occupations_.size(), nirrep);
@@ -139,10 +141,10 @@ StringAddress::StringAddress(std::shared_ptr<const GASStringBasis> basis,
         for (size_t g = ngas; g-- > 0;) {
             for (int h = 0; h < nirrep; ++h) {
                 const auto size = product.factors[g]->sectors[h].strings.size();
-                for (int tail = 0; tail < nirrep; ++tail) {
-                    auto& count = counts[g * nirrep + (h ^ tail)];
+                for (int suffix_irrep = 0; suffix_irrep < nirrep; ++suffix_irrep) {
+                    auto& count = counts[g * nirrep + (h ^ suffix_irrep)];
                     count = checked_ci_sum(
-                        count, checked_ci_product(size, counts[(g + 1) * nirrep + tail]));
+                        count, checked_ci_product(size, counts[(g + 1) * nirrep + suffix_irrep]));
                 }
             }
         }
@@ -152,7 +154,7 @@ StringAddress::StringAddress(std::shared_ptr<const GASStringBasis> basis,
 }
 
 const occupation_t& StringAddress::occupation(int string_class) const {
-    return occupations_[string_class / basis_->nirrep()];
+    return occupations_[occupation_index(string_class)];
 }
 
 size_t StringAddress::size(int string_class) const {
@@ -163,68 +165,70 @@ std::optional<int> StringAddress::find_class(const occupation_t& occupation, int
     const auto it = occupation_indices_.find(occupation);
     if (it == occupation_indices_.end())
         return std::nullopt;
-    return it->second * basis_->nirrep() + h;
+    return class_index(it->second, h);
 }
 
 size_t StringAddress::rank_product(int string_class,
-                                   std::span<const LocalStringAddress> coordinates) const {
+                                   std::span<const LocalStringAddress> local_addresses) const {
     const auto& [factors, counts] = product(string_class);
     const int nirrep = basis_->nirrep();
-    int h = irrep(string_class);
+    int remaining_irrep = irrep(string_class);
     size_t address = 0;
     for (size_t g = 0; g < factors.size(); ++g) {
-        const auto [index, local_irrep] = coordinates[g];
+        const auto [index, local_irrep] = local_addresses[g];
         const auto* suffix = counts.data() + (g + 1) * nirrep;
         const auto& factor = *factors[g];
-        address += index * suffix[h ^ local_irrep];
+        address += index * suffix[remaining_irrep ^ local_irrep];
         if (nirrep > 1 && g + 1 < factors.size()) {
-            const auto position = factor.sectors[local_irrep].positions[index];
+            const auto position = factor.sectors[local_irrep].lexicographic_positions[index];
             for (int other = 0; other < nirrep; ++other) {
-                if (other == local_irrep || suffix[h ^ other] == 0)
+                if (other == local_irrep || suffix[remaining_irrep ^ other] == 0)
                     continue;
-                const auto& positions = factor.sectors[other].positions;
-                const auto before = std::lower_bound(positions.begin(), positions.end(), position);
-                address += (before - positions.begin()) * suffix[h ^ other];
+                const auto& lexicographic_positions = factor.sectors[other].lexicographic_positions;
+                const auto before = std::lower_bound(lexicographic_positions.begin(),
+                                                     lexicographic_positions.end(), position);
+                address +=
+                    (before - lexicographic_positions.begin()) * suffix[remaining_irrep ^ other];
             }
         }
-        h ^= local_irrep;
+        remaining_irrep ^= local_irrep;
     }
-    assert(h == 0);
+    assert(remaining_irrep == 0);
     return address;
 }
 
 void StringAddress::unrank_product(int string_class, size_t address,
-                                   std::span<LocalStringAddress> coordinates) const {
+                                   std::span<LocalStringAddress> local_addresses) const {
     const auto& [factors, counts] = product(string_class);
     const int nirrep = basis_->nirrep();
-    int h = irrep(string_class);
-    assert(address < counts[h]);
+    int remaining_irrep = irrep(string_class);
+    assert(address < counts[remaining_irrep]);
     for (size_t g = 0; g < factors.size(); ++g) {
         const auto& factor = *factors[g];
         const auto* suffix = counts.data() + (g + 1) * nirrep;
         if (nirrep == 1 || g + 1 == factors.size()) {
             const auto completions = suffix[0];
-            coordinates[g] = {address / completions, h};
+            local_addresses[g] = {address / completions, remaining_irrep};
             address %= completions;
             continue;
         }
 
         // Most factors have a single viable irrep. Then the rank is a mixed-radix digit.
-        int only_irrep = -1;
+        int unique_irrep = -1;
         for (int local = 0; local < nirrep; ++local) {
-            if (suffix[h ^ local] == 0 || factor.sectors[local].strings.empty())
+            if (suffix[remaining_irrep ^ local] == 0 || factor.sectors[local].strings.empty())
                 continue;
-            if (only_irrep != -1) {
-                only_irrep = -1;
+            if (unique_irrep != -1) {
+                unique_irrep = -1;
                 break;
             }
-            only_irrep = local;
+            unique_irrep = local;
         }
-        if (only_irrep != -1) {
-            const auto completions = suffix[h ^ only_irrep];
-            coordinates[g] = {address / completions, only_irrep};
+        if (unique_irrep != -1) {
+            const auto completions = suffix[remaining_irrep ^ unique_irrep];
+            local_addresses[g] = {address / completions, unique_irrep};
             address %= completions;
-            h ^= only_irrep;
+            remaining_irrep ^= unique_irrep;
             continue;
         }
 
@@ -233,15 +237,16 @@ void StringAddress::unrank_product(int string_class, size_t address,
         const auto before = [&](size_t position) {
             size_t count = 0;
             for (int local = 0; local < nirrep; ++local) {
-                if (suffix[h ^ local] == 0)
+                if (suffix[remaining_irrep ^ local] == 0)
                     continue;
-                const auto& positions = factor.sectors[local].positions;
-                const auto end = std::lower_bound(positions.begin(), positions.end(), position);
-                count += (end - positions.begin()) * suffix[h ^ local];
+                const auto& lexicographic_positions = factor.sectors[local].lexicographic_positions;
+                const auto end = std::lower_bound(lexicographic_positions.begin(),
+                                                  lexicographic_positions.end(), position);
+                count += (end - lexicographic_positions.begin()) * suffix[remaining_irrep ^ local];
             }
             return count;
         };
-        size_t first = 0, last = factor.in_order.size();
+        size_t first = 0, last = factor.ordered_addresses.size();
         while (first + 1 < last) {
             const size_t mid = first + (last - first) / 2;
             if (before(mid) <= address)
@@ -249,27 +254,27 @@ void StringAddress::unrank_product(int string_class, size_t address,
             else
                 last = mid;
         }
-        coordinates[g] = factor.in_order[first];
+        local_addresses[g] = factor.ordered_addresses[first];
         address -= before(first);
-        h ^= coordinates[g].irrep;
+        remaining_irrep ^= local_addresses[g].irrep;
     }
 }
 
 String StringAddress::string_at(int string_class, size_t address,
-                                std::span<LocalStringAddress> work) const {
-    unrank(string_class, address, work);
+                                std::span<LocalStringAddress> local_addresses) const {
+    unrank(string_class, address, local_addresses);
     const auto& factors = product(string_class).factors;
     auto string = String::zero();
     for (size_t g = 0; g < factors.size(); ++g) {
-        const auto [index, h] = work[g];
+        const auto [index, h] = local_addresses[g];
         string.union_with(factors[g]->sectors[h].strings[index]);
     }
     return string;
 }
 
-std::optional<StringAddress::Index> StringAddress::find(const String& string,
-                                                        std::span<LocalStringAddress> work,
-                                                        occupation_t& occupation) const {
+std::optional<StringAddress::Index>
+StringAddress::find(const String& string, std::span<LocalStringAddress> local_addresses,
+                    occupation_t& occupation) const {
     size_t electrons = 0;
     for (size_t g = 0; g < basis_->ngas(); ++g) {
         occupation[g] = static_cast<int>(string.intersection_count(basis_->mask(g)));
@@ -283,8 +288,8 @@ std::optional<StringAddress::Index> StringAddress::find(const String& string,
         return std::nullopt;
     const auto& factors = product(*string_class).factors;
     for (size_t g = 0; g < factors.size(); ++g)
-        work[g] = factors[g]->addresses.at(String(string & basis_->mask(g)));
-    return Index{rank(*string_class, work), *string_class};
+        local_addresses[g] = factors[g]->addresses.at(String(string & basis_->mask(g)));
+    return Index{rank(*string_class, local_addresses), *string_class};
 }
 
 } // namespace forte2

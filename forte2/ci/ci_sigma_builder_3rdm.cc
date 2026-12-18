@@ -1,4 +1,3 @@
-#include "helpers/timer.hpp"
 #include "helpers/np_matrix_functions.h"
 #include "helpers/np_vector_functions.h"
 #include "helpers/indexing.hpp"
@@ -10,7 +9,6 @@
 namespace forte2 {
 
 np_matrix CISigmaBuilder::compute_sss_3rdm(np_vector C_left, np_vector C_right, Spin spin) const {
-    local_timer timer;
 
     const auto na = lists_.na();
     const auto nb = lists_.nb();
@@ -28,8 +26,9 @@ np_matrix CISigmaBuilder::compute_sss_3rdm(np_vector C_left, np_vector C_right, 
     if ((is_alpha(spin) and (na < 3)) or (is_beta(spin) and (nb < 3)))
         return rdm;
 
-    accumulate_same_spin_rdm<3>(lists_, spin, vector::as_span<double>(C_left),
-                                vector::as_span<double>(C_right), TL, TR, rdm.data(), ntriplets);
+    accumulate_same_spin_rdm<3>(lists_, connections_, spin, vector::as_span<double>(C_left),
+                                vector::as_span<double>(C_right), bra_transpose_, ket_transpose_,
+                                rdm.data(), ntriplets);
     return rdm;
 }
 

@@ -22,24 +22,24 @@ void map_strings(const StringAddress& address, const auto& perm, const auto& pha
                  std::vector<std::vector<size_t>>& pi, std::vector<std::vector<T>>& epsilon) {
     pi.resize(address.nclasses());
     epsilon.resize(address.nclasses());
-    std::vector<LocalStringAddress> work(address.basis().ngas());
+    std::vector<LocalStringAddress> local_addresses(address.basis().ngas());
     occupation_t occupation(address.basis().ngas());
-    for (int h = 0; h < address.nclasses(); ++h) {
-        pi[h].resize(address.size(h));
-        epsilon[h].resize(address.size(h));
-        for (size_t i = 0; i < address.size(h); ++i) {
-            const auto source = address.string_at(h, i, work);
+    for (int string_class = 0; string_class < address.nclasses(); ++string_class) {
+        pi[string_class].resize(address.size(string_class));
+        epsilon[string_class].resize(address.size(string_class));
+        for (size_t i = 0; i < address.size(string_class); ++i) {
+            const auto source = address.string_at(string_class, i, local_addresses);
             auto target = String::zero();
             T factor = 1.0;
             for (int u = norb - 1; u >= 0; --u) {
                 if (source.get_bit(u))
                     factor *= conjugate(phase(u)) * target.create(perm(u));
             }
-            const auto j = address.find(target, work, occupation);
-            if (!j || j->string_class != h)
+            const auto j = address.find(target, local_addresses, occupation);
+            if (!j || j->string_class != string_class)
                 throw std::runtime_error("The permutation moves a string out of its class.");
-            pi[h][i] = j->rank;
-            epsilon[h][i] = factor;
+            pi[string_class][i] = j->rank;
+            epsilon[string_class][i] = factor;
         }
     }
 }
@@ -79,9 +79,8 @@ permutation_map(const CIStrings& lists, np_vector_int perm,
         const int bc = block.beta_class;
         for (size_t a = 0; a < block.alpha_size; ++a) {
             for (size_t b = 0; b < block.beta_size; ++b) {
-                const auto index = block.offset + a * block.beta_size + b;
-                pi_v(index) = static_cast<int64_t>(block.offset + pi_a[ac][a] * block.beta_size +
-                                                   pi_b[bc][b]);
+                const auto index = block.index(a, b);
+                pi_v(index) = static_cast<int64_t>(block.index(pi_a[ac][a], pi_b[bc][b]));
                 epsilon_v(index) = epsilon_a[ac][a] * epsilon_b[bc][b];
             }
         }

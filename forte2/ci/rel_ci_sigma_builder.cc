@@ -48,14 +48,7 @@ std::string RelCISigmaBuilder::get_algorithm() const {
     }
 }
 
-void RelCISigmaBuilder::set_memory(int mb) {
-    if (mb < 0) {
-        throw std::invalid_argument("CI builder memory must be non-negative.");
-    }
-    memory_size_ = static_cast<size_t>(mb) * 1024 * 1024; // Convert MB to bytes
-    std::vector<std::complex<double>>{}.swap(Kblock1_);
-    std::vector<std::complex<double>>{}.swap(Kblock2_);
-}
+void RelCISigmaBuilder::set_memory(int mb) { workspace_.set_memory(mb); }
 
 void RelCISigmaBuilder::set_Hamiltonian(std::optional<double> E, std::optional<np_matrix_complex> H,
                                         std::optional<np_tensor4_complex> V) {

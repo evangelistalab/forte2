@@ -1,119 +1,100 @@
-#include "helpers/timer.hpp"
 #include "helpers/np_matrix_functions.h"
 #include "helpers/np_vector_functions.h"
 
 #include "ci_sigma_builder.h"
-#include "ci_string_substitutions.h"
+#include "ci_one_rdm.h"
 #include "helpers/blas.h"
 
 namespace forte2 {
 
-np_matrix CISigmaBuilder::compute_s_1trdm(const CISigmaBuilder& sigmabuilder_right,
-                                          np_vector C_left, np_vector C_right, Spin spin) const {
-    const auto& sigmabuilder_left = *this;
+namespace {
+/// For different GAS partitions the same spectator can have different class and
+/// rank labels. Match by bit string and group the resulting ranks by bra class.
+void accumulate_repartitioned_1rdm(const CIStrings& bra_space, const CIStrings& ket_space,
+                                   Spin spin, std::span<double> left, std::span<double> right,
+                                   std::span<double> bra_scratch, std::span<double> ket_scratch,
+                                   np_matrix& rdm) {
+    auto density = rdm.view();
+    const auto spectator_spin = is_alpha(spin) ? Spin::Beta : Spin::Alpha;
+    const auto& ket_strings = ket_space.strings(spin);
+    const auto& bra_strings = bra_space.strings(spin);
+    const auto& ket_spectators = ket_space.strings(spectator_spin);
+    const auto& bra_spectators = bra_space.strings(spectator_spin);
+    std::vector<LocalStringAddress> ket_addresses(ket_space.ngas_spaces());
+    std::vector<LocalStringAddress> bra_addresses(bra_space.ngas_spaces());
+    occupation_t bra_occupation(bra_space.ngas_spaces());
 
-    const auto& lists_left = sigmabuilder_left.lists_;
-    const auto& lists_right = sigmabuilder_right.lists_;
-
-    // Get the number of electrons
-    const auto na_left = lists_left.na();
-    const auto nb_left = lists_left.nb();
-    const auto na_right = lists_right.na();
-    const auto nb_right = lists_right.nb();
-    const auto norb = lists_left.norb();
-
-    if (lists_left.norb() != lists_right.norb()) {
-        throw std::runtime_error("FCI transition RDMs: The number of MOs must be the same in "
-                                 "the two wave functions.");
-    }
-
-    if (na_left != na_right or nb_left != nb_right) {
-        throw std::runtime_error("FCI transition RDMs: The number of alpha and beta electrons "
-                                 "must be the same in the "
-                                 "two wave functions.");
-    }
-    auto rdm = make_zeros<nb::numpy, double, 2>({norb, norb});
-    if ((is_alpha(spin) and (na_left < 1)) or (is_beta(spin) and (nb_left < 1)) or (norb < 1))
-        return rdm;
-
-    auto rdm_view = rdm.view();
-
-    const auto other = is_alpha(spin) ? Spin::Beta : Spin::Alpha;
-    const auto& active_right = lists_right.strings(spin);
-    const auto& active_left = lists_left.strings(spin);
-    const auto& spectator_right = lists_right.strings(other);
-    const auto& spectator_left = lists_left.strings(other);
-    const bool matching_layout = lists_left.orbital_irreps() == lists_right.orbital_irreps() &&
-                                 lists_left.nirrep() == lists_right.nirrep() &&
-                                 lists_left.gas_size() == lists_right.gas_size();
-    std::vector<LocalStringAddress> right_work(lists_right.ngas_spaces());
-    std::vector<LocalStringAddress> left_work(lists_left.ngas_spaces());
-    occupation_t left_occupation(lists_left.ngas_spaces());
-    std::vector<std::pair<size_t, size_t>> spectator_map;
-
-    auto Cl_span = vector::as_span<double>(C_left);
-    auto Cr_span = vector::as_span<double>(C_right);
-
-    for (const auto& ket : lists_right.blocks()) {
-        const auto cr = gather_block(Cr_span, std::span(sigmabuilder_right.TR), spin, ket);
-        const auto nr = ket.spectator_size(spin);
-        const auto ir = ket.string_class(spin);
-        const auto sr = ket.spectator_class(spin);
-        for (const auto& bra : lists_left.blocks()) {
-            const auto nl = bra.spectator_size(spin);
-            const auto il = bra.string_class(spin);
-            const auto sl = bra.spectator_class(spin);
-
-            if (matching_layout) {
-                if (spectator_right.irrep(sr) != spectator_left.irrep(sl) ||
-                    spectator_right.occupation(sr) != spectator_left.occupation(sl))
-                    continue;
-                const ExcitationSubstitutions substitutions(active_right, ir, active_left, il);
-                if (substitutions.empty())
-                    continue;
-                const auto cl = gather_block(Cl_span, std::span(TL), spin, bra);
-                for (size_t i = 0; i < active_right.size(ir); ++i) {
-                    substitutions.for_each_excitation(
-                        i, right_work, [&](auto p, auto q, int sign, size_t j) {
-                            rdm_view(p, q) +=
-                                sign * dot(nr, cl.data() + j * nl, 1, cr.data() + i * nr, 1);
-                        });
-                }
+    for (const auto& ket : ket_space.blocks()) {
+        const auto cr = gather_block(right, ket_scratch, spin, ket);
+        const auto ket_spectator_size = ket.spectator_size(spin);
+        const int ket_class = ket.string_class(spin);
+        const int ket_spectator = ket.spectator_class(spin);
+        std::map<int, std::vector<std::pair<size_t, size_t>>> spectator_map;
+        for (size_t i = 0; i < ket_spectator_size; ++i) {
+            const auto string = ket_spectators.string_at(ket_spectator, i, ket_addresses);
+            const auto j = bra_spectators.find(string, bra_addresses, bra_occupation);
+            if (j)
+                spectator_map[j->string_class].emplace_back(i, j->rank);
+        }
+        for (const auto& bra : bra_space.blocks()) {
+            const auto it = spectator_map.find(bra.spectator_class(spin));
+            if (it == spectator_map.end())
                 continue;
-            }
-
-            // An orbital can belong to different GAS slots in the two states. Decode
-            // one product at a time and use the destination's own address space.
-            spectator_map.clear();
-            for (size_t i = 0; i < nr; ++i) {
-                const auto string = spectator_right.string_at(sr, i, right_work);
-                const auto j = spectator_left.find(string, left_work, left_occupation);
-                if (j && j->string_class == sl)
-                    spectator_map.emplace_back(i, j->rank);
-            }
-            if (spectator_map.empty())
-                continue;
-
-            const auto cl = gather_block(Cl_span, std::span(TL), spin, bra);
-            for (size_t i = 0; i < active_right.size(ir); ++i) {
-                const auto string = active_right.string_at(ir, i, right_work);
+            const int bra_class = bra.string_class(spin);
+            const auto bra_spectator_size = bra.spectator_size(spin);
+            const auto cl = gather_block(left, bra_scratch, spin, bra);
+            for (size_t i = 0; i < ket_strings.size(ket_class); ++i) {
+                const auto string = ket_strings.string_at(ket_class, i, ket_addresses);
                 string.for_each_set_bit([&](size_t q) {
                     auto hole = string;
                     const auto annihilation = hole.destroy_unchecked(q);
-                    for (size_t p = 0; p < norb; ++p) {
+                    for (size_t p = 0; p < bra_space.norb(); ++p) {
                         if (hole.get_bit(p))
                             continue;
                         auto result = hole;
                         const auto sign = annihilation * result.create_unchecked(p);
-                        const auto j = active_left.find(result, left_work, left_occupation);
-                        if (!j || j->string_class != il)
+                        const auto j = bra_strings.find(result, bra_addresses, bra_occupation);
+                        if (!j || j->string_class != bra_class)
                             continue;
-                        for (const auto& [l, m] : spectator_map)
-                            rdm_view(p, q) += sign * cl[j->rank * nl + m] * cr[i * nr + l];
+                        for (const auto& [ket_rank, bra_rank] : it->second)
+                            density(p, q) += sign * cl[j->rank * bra_spectator_size + bra_rank] *
+                                             cr[i * ket_spectator_size + ket_rank];
                     }
                 });
             }
         }
+    }
+}
+} // namespace
+
+np_matrix CISigmaBuilder::compute_s_1trdm(const CISigmaBuilder& sigmabuilder_right,
+                                          np_vector C_left, np_vector C_right, Spin spin) const {
+    const auto& bra = lists_;
+    const auto& ket = sigmabuilder_right.lists_;
+    if (bra.norb() != ket.norb())
+        throw std::runtime_error("FCI transition RDMs: The number of MOs must be the same in "
+                                 "the two wave functions.");
+    if (bra.na() != ket.na() || bra.nb() != ket.nb())
+        throw std::runtime_error("FCI transition RDMs: The number of alpha and beta electrons "
+                                 "must be the same in the two wave functions.");
+    if (&bra == &ket)
+        return compute_s_1rdm(C_left, C_right, spin);
+
+    auto rdm = make_zeros<nb::numpy, double, 2>({bra.norb(), bra.norb()});
+    if ((is_alpha(spin) ? bra.na() : bra.nb()) == 0)
+        return rdm;
+
+    const auto left = vector::as_span<double>(C_left);
+    const auto right = vector::as_span<double>(C_right);
+    const bool same_gas_layout = bra.orbital_irreps() == ket.orbital_irreps() &&
+                                 bra.nirrep() == ket.nirrep() && bra.gas_size() == ket.gas_size();
+    if (same_gas_layout) {
+        const OneElectronConnections connections(bra, ket, spin);
+        accumulate_one_rdm<double>(ket, connections, spin, left, right, bra_transpose_,
+                                   sigmabuilder_right.ket_transpose_, rdm.view());
+    } else {
+        accumulate_repartitioned_1rdm(bra, ket, spin, left, right, bra_transpose_,
+                                      sigmabuilder_right.ket_transpose_, rdm);
     }
     return rdm;
 }

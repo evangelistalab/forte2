@@ -2,8 +2,7 @@
 
 #include <array>
 #include <map>
-#include <optional>
-#include <span>
+#include <memory>
 #include <vector>
 
 #include "ci/ci_string_address.h"
@@ -23,9 +22,23 @@ struct DeterminantBlock {
     size_t offset;
 
     size_t size() const { return alpha_size * beta_size; }
+    /// Global CI-vector index for the two ranks within this block.
+    size_t index(size_t alpha, size_t beta) const { return offset + alpha * beta_size + beta; }
     int string_class(Spin spin) const { return is_alpha(spin) ? alpha_class : beta_class; }
     int spectator_class(Spin spin) const { return is_alpha(spin) ? beta_class : alpha_class; }
     size_t spectator_size(Spin spin) const { return is_alpha(spin) ? beta_size : alpha_size; }
+};
+
+/// @brief The variational, hole, and singly excited string spaces for one spin.
+/// @details holes[n-1] contains strings with n electrons removed. The excited space also
+/// includes the variational occupations, since the other spin can be a spectator.
+struct SpinStringSpaces {
+    StringAddress variational;
+    std::array<StringAddress, 3> holes;
+    StringAddress excited;
+
+    SpinStringSpaces(const std::shared_ptr<GASStringBasis>& basis,
+                     std::vector<occupation_t> occupations);
 };
 
 /// @brief Store the determinant space and the spin-string spaces used in CI contractions.
@@ -58,12 +71,14 @@ class CIStrings {
     const auto& gas_size() const { return basis_->sizes(); }
     const auto& orbital_irreps() const { return basis_->irreps(); }
 
-    const StringAddress& strings(Spin spin, size_t holes = 0) const {
-        return *(is_alpha(spin) ? alpha_strings_ : beta_strings_)[holes];
+    const StringAddress& strings(Spin spin, size_t nholes = 0) const {
+        const auto& spaces = spin_spaces_[static_cast<size_t>(spin)];
+        return nholes == 0 ? spaces.variational : spaces.holes.at(nholes - 1);
     }
     const StringAddress& excited_strings(Spin spin) const {
-        return *(is_alpha(spin) ? alpha_strings_ : beta_strings_).back();
+        return spin_spaces_[static_cast<size_t>(spin)].excited;
     }
+    const DeterminantBlock* find_block(int alpha_class, int beta_class) const;
     const auto& blocks() const { return blocks_; }
 
     const auto& gas_alpha_occupations() const { return strings(Spin::Alpha).occupations(); }
@@ -78,42 +93,16 @@ class CIStrings {
     size_t na_;
     size_t nb_;
     int symmetry_;
-    std::shared_ptr<const GASStringBasis> basis_;
-    /// Variational, one-, two-, and three-hole, and one-hole/one-particle string spaces.
-    std::array<std::optional<StringAddress>, 5> alpha_strings_, beta_strings_;
+    std::shared_ptr<GASStringBasis> basis_;
+    std::array<SpinStringSpaces, 2> make_string_spaces(const std::vector<int>& gas_min,
+                                                       const std::vector<int>& gas_max);
+    void make_determinant_blocks();
+
     std::vector<std::pair<size_t, size_t>> occupation_pairs_;
+    std::array<SpinStringSpaces, 2> spin_spaces_;
     std::vector<DeterminantBlock> blocks_;
     std::map<std::pair<int, int>, size_t> block_indices_;
     size_t ndet_ = 0;
 };
-
-/// View a determinant block with the spectator index contiguous. Alpha already uses this
-/// order. Beta uses the supplied scratch space for the transpose.
-template <typename Scalar>
-std::span<Scalar> gather_block(std::span<Scalar> source, std::span<Scalar> scratch, Spin spin,
-                               const DeterminantBlock& block) {
-    const auto coefficients = source.subspan(block.offset, block.size());
-    if (is_alpha(spin))
-        return coefficients;
-    for (size_t a = 0; a < block.alpha_size; ++a)
-        for (size_t b = 0; b < block.beta_size; ++b)
-            scratch[b * block.alpha_size + a] = coefficients[a * block.beta_size + b];
-    return scratch.first(block.size());
-}
-
-/// Add a block from active-spin-major order to the full coefficient vector.
-template <typename Scalar>
-void scatter_block(std::span<Scalar> source, std::span<Scalar> destination, Spin spin,
-                   const DeterminantBlock& block) {
-    const auto coefficients = destination.subspan(block.offset, block.size());
-    if (is_alpha(spin)) {
-        for (size_t i = 0; i < block.size(); ++i)
-            coefficients[i] += source[i];
-    } else {
-        for (size_t a = 0; a < block.alpha_size; ++a)
-            for (size_t b = 0; b < block.beta_size; ++b)
-                coefficients[a * block.beta_size + b] += source[b * block.alpha_size + a];
-    }
-}
 
 } // namespace forte2

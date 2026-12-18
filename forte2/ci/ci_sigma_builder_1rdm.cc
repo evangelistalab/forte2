@@ -1,4 +1,3 @@
-#include "helpers/timer.hpp"
 #include "helpers/np_matrix_functions.h"
 #include "helpers/np_vector_functions.h"
 
@@ -17,8 +16,9 @@ np_matrix CISigmaBuilder::compute_s_1rdm(np_vector C_left, np_vector C_right, Sp
     if ((is_alpha(spin) and (na < 1)) or (is_beta(spin) and (nb < 1)) or (norb < 1))
         return rdm;
 
-    accumulate_one_rdm<double>(lists_, spin, vector::as_span<double>(C_left),
-                               vector::as_span<double>(C_right), TL, TR, rdm.view());
+    accumulate_one_rdm<double>(lists_, connections_.one_electron(spin), spin,
+                               vector::as_span<double>(C_left), vector::as_span<double>(C_right),
+                               bra_transpose_, ket_transpose_, rdm.view());
     return rdm;
 }
 

@@ -93,19 +93,19 @@ std::vector<occupation_t> generate_1h1p_occupations(std::span<const occupation_t
     std::set<occupation_t> seen;
     for (const auto& occupation : occupations) {
         auto candidate = occupation;
-        for (size_t from = 0; from < occupation.size(); ++from) {
-            if (occupation[from] == 0)
+        for (size_t source_gas = 0; source_gas < occupation.size(); ++source_gas) {
+            if (occupation[source_gas] == 0)
                 continue;
-            --candidate[from];
-            for (size_t to = 0; to < occupation.size(); ++to) {
-                if (candidate[to] == gas_size[to])
+            --candidate[source_gas];
+            for (size_t target_gas = 0; target_gas < occupation.size(); ++target_gas) {
+                if (candidate[target_gas] == gas_size[target_gas])
                     continue;
-                ++candidate[to];
+                ++candidate[target_gas];
                 if (seen.insert(candidate).second)
                     result.push_back(candidate);
-                --candidate[to];
+                --candidate[target_gas];
             }
-            ++candidate[from];
+            ++candidate[source_gas];
         }
         // A zero-electron string is still a spectator.
         if (seen.insert(occupation).second)

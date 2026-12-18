@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <span>
 #include <utility>
 #include <vector>
@@ -37,7 +39,7 @@ class CIOrbitalIrrepBlocks {
 
     /// Single orbitals, indexed by p.
     static CIOrbitalIrrepBlocks orbitals(const CIStrings& lists) {
-        CIOrbitalIrrepBlocks result(lists.nirrep());
+        CIOrbitalIrrepBlocks result(lists);
         for (const int irrep : lists.orbital_irreps())
             result.add_row(irrep);
         result.set_matrix_offsets();
@@ -79,12 +81,8 @@ class CIOrbitalIrrepBlocks {
     /// Select the orbital irrep required for an intermediate to reach the target CI state.
     /// class_Ka and class_Kb label the intermediate's alpha and beta strings, including any
     /// spectator. The required tuple irrep is the target irrep XOR the two string irreps.
-    /// Pass the CIStrings whose orbital labels and irrep count were used to build this layout.
-    const Block& for_intermediate(const CIStrings& lists, size_t class_Ka, size_t class_Kb) const {
-        // The string-class number is occupation * nirrep + irrep. Irrep products use XOR.
-        const auto nirrep = lists.nirrep();
-        const auto intermediate_irrep = (class_Ka % nirrep) ^ (class_Kb % nirrep);
-        return blocks_[lists.symmetry() ^ intermediate_irrep];
+    const Block& for_intermediate(size_t class_Ka, size_t class_Kb) const {
+        return blocks_[symmetry_ ^ (class_Ka % nirrep_) ^ (class_Kb % nirrep_)];
     }
 
     /// Return the row within the irrep block that contains the given canonical index.
@@ -137,10 +135,11 @@ class CIOrbitalIrrepBlocks {
     }
 
   private:
-    explicit CIOrbitalIrrepBlocks(int nirrep) : blocks_(nirrep) {}
+    explicit CIOrbitalIrrepBlocks(const CIStrings& lists)
+        : nirrep_(lists.nirrep()), symmetry_(lists.symmetry()), blocks_(nirrep_) {}
 
     static CIOrbitalIrrepBlocks make_pairs(const CIStrings& lists, auto end_q) {
-        CIOrbitalIrrepBlocks result(lists.nirrep());
+        CIOrbitalIrrepBlocks result(lists);
         const auto& irreps = lists.orbital_irreps();
         for (size_t p = 0; p < irreps.size(); ++p) {
             for (size_t q = 0; q < end_q(p); ++q)
@@ -151,7 +150,7 @@ class CIOrbitalIrrepBlocks {
     }
 
     static CIOrbitalIrrepBlocks make_triplets(const CIStrings& lists, auto end_q, auto end_r) {
-        CIOrbitalIrrepBlocks result(lists.nirrep());
+        CIOrbitalIrrepBlocks result(lists);
         const auto& irreps = lists.orbital_irreps();
         for (size_t p = 0; p < irreps.size(); ++p) {
             for (size_t q = 0; q < end_q(p); ++q) {
@@ -178,6 +177,8 @@ class CIOrbitalIrrepBlocks {
         }
     }
 
+    size_t nirrep_;
+    size_t symmetry_;
     /// One block per irrep, including empty blocks.
     std::vector<Block> blocks_;
     /// Maps each canonical index to its local row.
@@ -186,51 +187,57 @@ class CIOrbitalIrrepBlocks {
     size_t packed_matrix_size_ = 0;
 };
 
-/// @brief The integral matrix for the orbital indices that can act on an intermediate.
-/// @details Canonical indices are mapped to the restricted row order. The original packed integral
-/// block is borrowed when every row is active. A subset is packed into a smaller square
-/// matrix using the selected rows on both axes.
-/// @tparam Scalar Integral type, double for spatial orbitals or std::complex<double> for spinors.
-template <typename Scalar> class CIOrbitalMatrixBlock {
+/// @brief Orbital rows that connect one intermediate to its determinant blocks.
+/// @details The row indices depend only on the CI space. The integral values are read
+/// from the current Hamiltonian at each contraction. A complete irrep block needs no copy.
+class CIOrbitalRows {
   public:
-    CIOrbitalMatrixBlock(const CIOrbitalIrrepBlocks& layout,
-                         const CIOrbitalIrrepBlocks::Block& block, std::span<const Scalar> matrix,
-                         std::vector<size_t> rows)
-        : layout_(layout) {
+    CIOrbitalRows(const CIOrbitalIrrepBlocks& layout, const CIOrbitalIrrepBlocks::Block& block,
+                  std::vector<size_t> rows)
+        : layout_(layout), block_(block) {
         std::ranges::sort(rows);
-        const auto last = std::unique(rows.begin(), rows.end());
-        rows.erase(last, rows.end());
-        size_ = rows.size();
-
-        const auto full = matrix.subspan(block.matrix_offset, block.size() * block.size());
-        if (size_ == block.size()) {
-            full_block_ = full;
+        rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+        if (rows.size() == block.size())
             return;
-        }
+        // Sigma contractions use at most norb^2 rows. Keep the inverse map compact.
+        static_assert(Norb * Norb <= std::numeric_limits<uint16_t>::max());
         row_map_.resize(block.size());
-        for (size_t r = 0; r < size_; ++r) {
-            rows[r] = layout_.local_row(rows[r]);
-            row_map_[rows[r]] = r;
+        for (const auto canonical : rows) {
+            const auto local = layout.local_row(canonical);
+            row_map_[local] = rows_.size();
+            rows_.push_back(local);
         }
-        packed_.reserve(size_ * size_);
-        for (const auto r : rows)
-            for (const auto s : rows)
-                packed_.push_back(full[r * block.size() + s]);
     }
 
-    size_t size() const { return size_; }
-    const Scalar* data() const { return row_map_.empty() ? full_block_.data() : packed_.data(); }
+    size_t size() const { return rows_.empty() ? block_.size() : rows_.size(); }
     size_t row(size_t canonical) const {
-        const auto row = layout_.local_row(canonical);
-        return row_map_.empty() ? row : row_map_[row];
+        const auto local = layout_.local_row(canonical);
+        return rows_.empty() ? local : row_map_[local];
+    }
+
+    /// Canonical orbital or orbital-pair index corresponding to a selected row.
+    size_t canonical_index(size_t row) const {
+        return block_.canonical_rows[rows_.empty() ? row : rows_[row]];
+    }
+
+    /// Return the full matrix or gather the selected rows and columns into scratch.
+    template <typename Scalar>
+    const Scalar* matrix(std::span<const Scalar> integrals, std::vector<Scalar>& scratch) const {
+        const auto* full = integrals.data() + block_.matrix_offset;
+        if (rows_.empty())
+            return full;
+        scratch.clear();
+        scratch.reserve(size() * size());
+        for (auto i : rows_)
+            for (auto j : rows_)
+                scratch.push_back(full[i * block_.size() + j]);
+        return scratch.data();
     }
 
   private:
     const CIOrbitalIrrepBlocks& layout_;
-    std::span<const Scalar> full_block_;
-    std::vector<size_t> row_map_;
-    std::vector<Scalar> packed_;
-    size_t size_ = 0;
+    const CIOrbitalIrrepBlocks::Block& block_;
+    std::vector<uint16_t> rows_, row_map_;
 };
 
 /// @brief Store the irrep blocks used to accumulate a reduced density matrix.

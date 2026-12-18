@@ -22,50 +22,51 @@ np_matrix_complex RelCISigmaBuilder::compute_so_1rdm(np_vector_complex C_left,
         return rdm;
 
     accumulate_one_rdm<std::complex<double>>(
-        lists_, Spin::Alpha, vector::as_span<std::complex<double>>(C_left),
+        lists_, connections_.one_electron(Spin::Alpha), Spin::Alpha,
+        vector::as_span<std::complex<double>>(C_left),
         vector::as_span<std::complex<double>>(C_right), {}, {}, rdm.view());
     return rdm;
 }
 
-template <size_t Rank>
+template <size_t NHoles>
 void RelCISigmaBuilder::contract_spinor_rdm(np_vector_complex C_left, np_vector_complex C_right,
                                             std::complex<double>* rdm_data,
                                             const CIOrbitalIrrepBlocks& orbitals) const {
     using Scalar = std::complex<double>;
     const auto left = vector::as_span<Scalar>(C_left);
     const auto right = vector::as_span<Scalar>(C_right);
-    const auto& holes = lists_.strings(Spin::Alpha, Rank);
-    const auto connections = same_spin_hole_connections<Rank>(lists_, Spin::Alpha);
-    if (connections.empty())
+    const auto& holes = lists_.strings(Spin::Alpha, NHoles);
+    const auto& groups = connections_.same_spin<NHoles>(Spin::Alpha);
+    if (groups.empty())
         return;
 
     CIIrrepRDM rdm_blocks(orbitals, rdm_data);
-    std::vector<LocalStringAddress> work(lists_.ngas_spaces());
-    for (const auto& [classes, links] : connections) {
+    std::vector<LocalStringAddress> local_addresses(lists_.ngas_spaces());
+    for (const auto& [classes, intermediate] : groups) {
         const auto [hole_class, spectator] = classes;
-        const auto count = holes.size(hole_class);
-        const auto& block = orbitals.for_intermediate(lists_, hole_class, spectator);
-        const auto nrows = block.size();
-        const auto [L, R, chunk] = get_Kblock_spans(nrows, count);
-        for (size_t start = 0; start < count;) {
-            const size_t width = std::min(chunk, count - start);
-            std::fill_n(L.begin(), nrows * width, Scalar{});
-            std::fill_n(R.begin(), nrows * width, Scalar{});
-            for (const auto& [determinant, substitutions] : links) {
-                for (size_t k = 0; k < width; ++k) {
+        const auto nhole_strings = holes.size(hole_class);
+        const auto& irrep_block = orbitals.for_intermediate(hole_class, spectator);
+        const auto nrows = irrep_block.size();
+        const auto [L, R, max_columns] = workspace_.buffers(nrows, nhole_strings);
+        for (size_t start = 0; start < nhole_strings;) {
+            const size_t ncols = std::min(max_columns, nhole_strings - start);
+            std::fill_n(L.begin(), nrows * ncols, Scalar{});
+            std::fill_n(R.begin(), nrows * ncols, Scalar{});
+            for (const auto& [det_block, substitutions] : intermediate.connections) {
+                for (size_t k = 0; k < ncols; ++k) {
                     substitutions.for_each_hole_substitution(
-                        start + k, work, [&](const auto& tuple, int phase, size_t rank) {
+                        start + k, local_addresses, [&](const auto& tuple, int phase, size_t rank) {
                             const auto row = orbitals.local_row(hole_orbital_index(tuple));
-                            const auto index = determinant.offset + rank;
+                            const auto index = det_block.offset + rank;
                             const double sign = phase;
-                            L[row * width + k] = sign * std::conj(left[index]);
+                            L[row * ncols + k] = sign * std::conj(left[index]);
                             R[k * nrows + row] = sign * right[index];
                         });
                 }
             }
-            matrix_product('N', 'N', nrows, nrows, width, 1.0, L.data(), width, R.data(), nrows,
-                           1.0, rdm_blocks.data(block), nrows);
-            start += width;
+            matrix_product('N', 'N', nrows, nrows, ncols, 1.0, L.data(), ncols, R.data(), nrows,
+                           1.0, rdm_blocks.data(irrep_block), nrows);
+            start += ncols;
         }
     }
     rdm_blocks.unpack();

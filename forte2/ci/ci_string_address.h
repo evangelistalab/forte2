@@ -32,7 +32,7 @@ class GASStringBasis {
     struct Sector {
         std::vector<String> strings;
         /// Positions in the original enumeration, before partitioning the strings by irrep.
-        std::vector<size_t> positions;
+        std::vector<size_t> lexicographic_positions;
         /// Ranks of the target strings in their respective irreps.
         std::vector<size_t> creations;
         std::vector<size_t> annihilations;
@@ -40,11 +40,12 @@ class GASStringBasis {
 
     /// @brief All strings with a given electron count in one GAS space.
     /// @details sectors groups the strings by irrep and addresses maps occupation bit strings
-    /// to their local addresses. Product addressing uses in_order and Sector::positions to
-    /// recover the local enumeration order when there are several GAS spaces and irreps.
+    /// to their local addresses. Product addressing uses ordered_addresses and
+    /// Sector::lexicographic_positions to recover the local enumeration order when there are
+    /// several GAS spaces and irreps.
     struct Factor {
         std::vector<Sector> sectors;
-        std::vector<LocalStringAddress> in_order;
+        std::vector<LocalStringAddress> ordered_addresses;
         ankerl::unordered_dense::map<String, LocalStringAddress, String::Hash> addresses;
     };
 
@@ -129,11 +130,15 @@ class StringAddress {
         int string_class;
     };
 
-    StringAddress(std::shared_ptr<const GASStringBasis> basis,
+    StringAddress(const std::shared_ptr<GASStringBasis>& basis,
                   std::vector<occupation_t> occupations);
 
     const GASStringBasis& basis() const { return *basis_; }
     int nclasses() const { return nclasses_; }
+    int class_index(size_t occupation_index, int irrep) const {
+        return static_cast<int>(occupation_index) * basis_->nirrep() + irrep;
+    }
+    int occupation_index(int string_class) const { return string_class / basis_->nirrep(); }
     int irrep(int string_class) const { return string_class % basis_->nirrep(); }
     const occupation_t& occupation(int string_class) const;
     size_t size(int string_class) const;
@@ -143,25 +148,27 @@ class StringAddress {
 
     /// Coordinates are ordered by GAS slot and the caller provides ngas() entries.
     /// With one factor, its irrep and local rank are the product irrep and rank.
-    size_t rank(int string_class, std::span<const LocalStringAddress> coordinates) const {
+    size_t rank(int string_class, std::span<const LocalStringAddress> local_addresses) const {
         if (basis_->ngas() == 1) {
-            assert(coordinates.front().irrep == irrep(string_class));
-            return coordinates.front().rank;
+            assert(local_addresses.front().irrep == irrep(string_class));
+            return local_addresses.front().rank;
         }
-        return rank_product(string_class, coordinates);
+        return rank_product(string_class, local_addresses);
     }
-    void unrank(int string_class, size_t rank, std::span<LocalStringAddress> coordinates) const {
+    void unrank(int string_class, size_t rank,
+                std::span<LocalStringAddress> local_addresses) const {
         if (basis_->ngas() == 1) {
             assert(rank < size(string_class));
-            coordinates.front() = {rank, irrep(string_class)};
+            local_addresses.front() = {rank, irrep(string_class)};
         } else {
-            unrank_product(string_class, rank, coordinates);
+            unrank_product(string_class, rank, local_addresses);
         }
     }
 
     /// Convert to or from a full active-space string at determinant-facing call sites.
-    String string_at(int string_class, size_t rank, std::span<LocalStringAddress> work) const;
-    std::optional<Index> find(const String& string, std::span<LocalStringAddress> work,
+    String string_at(int string_class, size_t rank,
+                     std::span<LocalStringAddress> local_addresses) const;
+    std::optional<Index> find(const String& string, std::span<LocalStringAddress> local_addresses,
                               occupation_t& occupation) const;
 
   private:
@@ -174,11 +181,12 @@ class StringAddress {
     };
 
     const Product& product(int string_class) const {
-        return products_[string_class / basis_->nirrep()];
+        return products_[occupation_index(string_class)];
     }
-    size_t rank_product(int string_class, std::span<const LocalStringAddress> coordinates) const;
+    size_t rank_product(int string_class,
+                        std::span<const LocalStringAddress> local_addresses) const;
     void unrank_product(int string_class, size_t rank,
-                        std::span<LocalStringAddress> coordinates) const;
+                        std::span<LocalStringAddress> local_addresses) const;
 
     std::shared_ptr<const GASStringBasis> basis_;
     std::vector<occupation_t> occupations_;

@@ -38,9 +38,9 @@ CISigmaBuilder::CISigmaBuilder(const CIStrings& lists, double E, np_matrix& H, n
     LOG(log_level_) << "\nAllocating CI temporary buffers of size 2 x " << max_size << " ("
                     << 2 * max_size * sizeof(double) / (1024 * 1024) << " MB).\n";
 
-    // Resize the TR and TL vectors to the maximum block size
-    TR.resize(max_size);
-    TL.resize(max_size);
+    // Resize the ket_transpose_ and bra_transpose_ vectors to the maximum block size
+    ket_transpose_.resize(max_size);
+    bra_transpose_.resize(max_size);
 
     set_Hamiltonian(E, H, V);
 }
@@ -56,15 +56,7 @@ std::string CISigmaBuilder::get_algorithm() const {
     }
 }
 
-void CISigmaBuilder::set_memory(int mb) {
-    if (mb < 0) {
-        throw std::invalid_argument("CI builder memory must be non-negative.");
-    }
-    memory_size_ = static_cast<size_t>(mb) * 1024 * 1024; // Convert MB to bytes
-    // release the Kblock1_ and Kblock2_ buffers to free up memory
-    free_std_vector_memory(Kblock1_);
-    free_std_vector_memory(Kblock2_);
-}
+void CISigmaBuilder::set_memory(int mb) { workspace_.set_memory(mb); }
 
 void CISigmaBuilder::set_Hamiltonian(std::optional<double> E, std::optional<np_matrix> H,
                                      std::optional<np_tensor4> V) {
@@ -166,7 +158,7 @@ void CISigmaBuilder::update_v_kh(np_tensor4& V) {
         const auto [i_plus_one, j] = inv_pair_index_gt(row);
         return std::pair{i_plus_one - 1, j};
     };
-    excitation_pairs_->pack_pair_matrix(v_ijkl_hk, inv_pair_index_geq, [&](auto ij, auto kl) {
+    excitation_pairs_->pack_pair_matrix(v_ijkl_kh, inv_pair_index_geq, [&](auto ij, auto kl) {
         const auto [i, j] = ij;
         const auto [k, l] = kl;
         const double dij = i == j ? 2.0 : 1.0;
@@ -338,7 +330,7 @@ np_vector CISigmaBuilder::form_Hdiag_csf(const std::vector<Determinant>& dets,
 np_matrix CISigmaBuilder::form_H_csf(const std::vector<Determinant>& dets,
                                      const CISpinAdapter& spin_adapter) const {
     size_t ncsf = spin_adapter.ncsf();
-    if (ncsf * ncsf * sizeof(double) > memory_size_) {
+    if (ncsf * ncsf * sizeof(double) > workspace_.memory_size()) {
         throw std::runtime_error("Not enough memory to form the full Hamiltonian matrix in the CSF "
                                  "basis. Increase the memory limit or use a different algorithm.");
     }

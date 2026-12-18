@@ -11,16 +11,16 @@ ExcitationSubstitutions::ExcitationSubstitutions(const StringAddress& source, in
     const int required_irrep = source.irrep(source_class) ^ target.irrep(target_class);
 
     // For a transfer, exactly one GAS gains an electron and one loses one.
-    const auto none = basis.ngas();
-    size_t from = none, to = none;
+    const auto invalid_gas = basis.ngas();
+    size_t source_gas = invalid_gas, target_gas = invalid_gas;
     for (size_t g = 0; g < basis.ngas(); ++g) {
         const auto change = target_occ[g] - source_occ[g];
         if (change == 0)
             continue;
-        if (change == -1 && from == none)
-            from = g;
-        else if (change == 1 && to == none)
-            to = g;
+        if (change == -1 && source_gas == invalid_gas)
+            source_gas = g;
+        else if (change == 1 && target_gas == invalid_gas)
+            target_gas = g;
         else
             return;
     }
@@ -40,17 +40,17 @@ ExcitationSubstitutions::ExcitationSubstitutions(const StringAddress& source, in
                 annihilations_.push_back({static_cast<uint8_t>(q), sign, first, creations_.size()});
         }
     };
-    if (from == none && to == none) {
+    if (source_gas == invalid_gas && target_gas == invalid_gas) {
         for (size_t g = 0; g < basis.ngas(); ++g)
             if (source_occ[g] != 0)
                 append_pairs(g, g, 1);
-    } else if (from != none && to != none) {
+    } else if (source_gas != invalid_gas && target_gas != invalid_gas) {
         // Each operator sees the preceding GAS occupations at the time it acts. If the
         // removed electron preceded the creation, its parity contribution has disappeared.
-        int preceding = -(from < to);
-        for (size_t g = 0; g < std::max(from, to); ++g)
-            preceding += source_occ[g] * ((g < from) + (g < to));
-        append_pairs(to, from, preceding % 2 == 0 ? 1 : -1);
+        int preceding = -(source_gas < target_gas);
+        for (size_t g = 0; g < std::max(source_gas, target_gas); ++g)
+            preceding += source_occ[g] * ((g < source_gas) + (g < target_gas));
+        append_pairs(target_gas, source_gas, preceding % 2 == 0 ? 1 : -1);
     }
 }
 

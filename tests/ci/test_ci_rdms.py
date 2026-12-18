@@ -364,7 +364,7 @@ def test_ci_rdms_respect_small_builder_memory_across_composite_hole_chunks():
 
     # A zero-byte limit cannot hold even one column, and must fail without corrupting the builder.
     low_memory_builder.set_memory(0)
-    with pytest.raises(RuntimeError, match="too small for one K-block column"):
+    with pytest.raises(RuntimeError, match="too small for one contraction column of"):
         low_memory_builder.ab_2rdm(C_left, C_right)
 
     # One MiB forces chunks that split the flattened (Ka, Kb) index, including within Kb.
@@ -430,7 +430,7 @@ def test_ci_builder_memory_reconfiguration_is_retry_safe():
     builder.Hamiltonian(basis, expected)
 
     builder.set_memory(0)
-    with pytest.raises(RuntimeError, match="too small for one K-block column"):
+    with pytest.raises(RuntimeError, match="too small for one contraction column of"):
         builder.Hamiltonian(basis, np.zeros(lists.ndet))
 
     builder.set_memory(1)
