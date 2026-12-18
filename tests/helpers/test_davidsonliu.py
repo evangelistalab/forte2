@@ -2,7 +2,7 @@ import numpy as np
 
 from forte2.helpers.davidsonliu import DavidsonLiuSolver
 from forte2.helpers.comparisons import approx
-from forte2.base_classes.params import DavidsonLiuParams
+from forte2 import DavidsonLiuParams
 
 
 def test_initial_basis_orthonormal_for_tall_guesses():

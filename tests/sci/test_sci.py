@@ -1,7 +1,16 @@
 import numpy as np
 import pytest
 
-from forte2 import CI, CISolver, MOSpace, SelectedCISolver, State, System
+from forte2 import (
+    CI,
+    CISolver,
+    MOSpace,
+    SelectedCISolver,
+    State,
+    System,
+    SelectedCIParams,
+    DavidsonLiuParams,
+)
 from forte2.lib import rdms
 from forte2.lib.sparse_ops import SparseState
 from forte2.lib.det import Determinant
@@ -11,7 +20,6 @@ from forte2.scf import RHF
 from forte2 import CI
 from forte2.sci.sci import _SelectedCISingleStateSolver
 from forte2.helpers.comparisons import approx
-from forte2.base_classes.params import SelectedCIParams, DavidsonLiuParams
 
 
 def _h4_rhf():

@@ -1,9 +1,8 @@
 import pytest
 
-from forte2 import CI, CISolver, RHF, State, System
+from forte2 import CI, CISolver, RHF, State, System, CIParams, DavidsonLiuParams
 from forte2.helpers.comparisons import approx
 from forte2.system.build_basis import BSE_AVAILABLE
-from forte2.base_classes import CIParams, DavidsonLiuParams
 
 
 def test_gasci_rhf_knowles_handy_with_symmetry():

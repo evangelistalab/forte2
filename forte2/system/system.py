@@ -21,7 +21,7 @@ from forte2.helpers import (
     print_metric_info,
 )
 from forte2.x2c import X2CHelper
-from forte2.base_classes.params import X2CParams
+from forte2.params import X2CParams
 from forte2.jkbuilder import FockBuilder, FockBuilderOTF
 from .build_basis import build_basis, build_basis_from_dict
 from forte2.symmetry.symmetry_basis import SymmetryBasis

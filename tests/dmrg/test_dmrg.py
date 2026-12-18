@@ -1,8 +1,7 @@
 import numpy as np
 import pytest
 
-from forte2 import System, RHF, State, CI, CISolver, DMRGSolver, MCOptimizer
-from forte2.base_classes import DMRGParams
+from forte2 import System, RHF, State, CI, CISolver, DMRGSolver, MCOptimizer, DMRGParams
 from forte2.dmrg import BLOCK2_AVAILABLE
 from forte2.helpers.comparisons import approx, approx_abs
 

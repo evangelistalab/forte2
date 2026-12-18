@@ -14,7 +14,7 @@ from forte2.state import State, MOSpace
 from forte2.helpers.comparisons import approx
 from forte2.helpers.davidsonliu import DavidsonLiuSolver
 from forte2.base_classes import ActiveSpaceDriver, CIBase, Method
-from forte2.base_classes.params import DavidsonLiuParams, CIParams
+from forte2.params import DavidsonLiuParams, CIParams
 from forte2.helpers import logger
 from forte2.jkbuilder import RestrictedMOIntegrals
 from forte2.orbitals import FinalOrbitals

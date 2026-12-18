@@ -6,7 +6,7 @@ from numpy.linalg import eigh, qr, norm
 
 from forte2.helpers import logger
 from forte2.helpers.table import AsciiTable
-from forte2.base_classes.params import DavidsonLiuParams
+from forte2.params import DavidsonLiuParams
 
 
 @dataclass
