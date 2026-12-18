@@ -1,8 +1,7 @@
 import pytest
 
-from forte2 import CI, CISolver, RHF, ROHF, State, System
+from forte2 import CI, CISolver, RHF, ROHF, State, System, CIParams
 from forte2.helpers.comparisons import approx
-from forte2.base_classes import CIParams
 
 
 def test_fci_co_o_core_exc():

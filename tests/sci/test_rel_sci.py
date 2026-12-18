@@ -10,11 +10,11 @@ from forte2 import (
     SpinorUpcaster,
     System,
     X2CParams,
+    SelectedCIParams,
 )
 from forte2 import CI
 from forte2.sci import RelSelectedCISolver
 from forte2.helpers.comparisons import approx
-from forte2.base_classes.params import SelectedCIParams
 from forte2.lib.det import Determinant
 from forte2.lib.ci_helpers import RelSelectedCIHelper
 

@@ -1,7 +1,15 @@
-from forte2 import CI, CISolver, DMRGSolver, RHF, State, System
+from forte2 import (
+    CI,
+    CISolver,
+    DMRGSolver,
+    RHF,
+    State,
+    System,
+    DavidsonLiuParams,
+    DMRGParams,
+)
 from forte2.props import MutualCorrelationAnalysis
 from forte2.helpers.comparisons import approx, approx_abs
-from forte2.base_classes import DavidsonLiuParams, DMRGParams
 from forte2.dmrg import BLOCK2_AVAILABLE
 import numpy as np
 import pytest

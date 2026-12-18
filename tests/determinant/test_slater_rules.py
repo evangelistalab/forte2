@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from forte2 import RHF, System, CISolver, CI, GHF
+from forte2 import RHF, System, CISolver, CI, GHF, DavidsonLiuParams, CIParams
 from forte2.lib.det import (
     Determinant,
     SlaterRules,
@@ -14,7 +14,6 @@ from forte2.jkbuilder import RestrictedMOIntegrals, SpinorbitalIntegrals
 from forte2.helpers.comparisons import approx
 from forte2.ci.rel_ci import _RelCISingleStateSolver
 from forte2.state import MOSpace, State
-from forte2.base_classes import DavidsonLiuParams, CIParams
 
 
 def _determinant(alpha_occ, beta_occ):

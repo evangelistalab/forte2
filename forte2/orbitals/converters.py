@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from forte2.base_classes import Method
-from forte2.base_classes.params import X2CParams
+from forte2.params import X2CParams
 
 
 @dataclass

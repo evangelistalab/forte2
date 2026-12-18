@@ -11,8 +11,9 @@ from forte2 import (
     SpinorUpcaster,
     System,
     X2CParams,
+    CIParams,
+    DavidsonLiuParams,
 )
-from forte2.base_classes import CIParams, DavidsonLiuParams
 from forte2.helpers.comparisons import approx
 from forte2 import CI
 
@@ -256,7 +257,7 @@ def test_rel_ci_hf_transition_dipole_ghf():
 @pytest.mark.parametrize("algorithm", ["hz", "sparse", "exact"])
 def test_rel_ci_algorithms_agree(algorithm):
     """All three two-component CI algorithms must give the same energy."""
-    from forte2.base_classes.params import CIParams
+    from forte2 import CIParams
 
     system = System(
         xyz="H 0.0 0.0 0.0\nH 0.0 0.0 2.0",

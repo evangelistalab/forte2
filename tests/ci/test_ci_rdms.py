@@ -1,8 +1,7 @@
 import numpy as np
 import pytest
 
-from forte2 import System, RHF, CI, CISolver, State
-from forte2.base_classes import CIParams
+from forte2 import System, RHF, CI, CISolver, State, CIParams
 from forte2.helpers.comparisons import approx
 from forte2.lib.ci_helpers import CISigmaBuilder, CIStrings, RelCISigmaBuilder
 from forte2.lib import rdms

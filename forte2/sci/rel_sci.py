@@ -9,7 +9,7 @@ from forte2.lib.det import Determinant
 from forte2.lib.ci_helpers import CIStrings
 from forte2.helpers.comparisons import approx
 from forte2.base_classes import RelCIBase
-from forte2.base_classes.params import SelectedCIParams, DavidsonLiuParams
+from forte2.params import SelectedCIParams, DavidsonLiuParams
 from forte2.helpers import logger
 from forte2.jkbuilder import SpinorbitalIntegrals
 from forte2.ci.ci_utils import validate_single_state_rdm
