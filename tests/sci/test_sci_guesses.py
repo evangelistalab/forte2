@@ -1,3 +1,5 @@
+import pytest
+
 from forte2 import CI, RHF, SelectedCISolver, SpinorUpcaster, State, System
 from forte2.sci import RelSelectedCISolver
 from forte2.base_classes.params import DavidsonLiuParams, SelectedCIParams
@@ -101,6 +103,93 @@ def test_sci_guesses():
     pinned.run()
     assert pinned_solver.sub_solvers[0].guess_energies[0] < rhf.E - 1e-5
     assert pinned.E_ci[0] == approx(ref.E_ci[0])
+
+
+@pytest.fixture
+def h2():
+    system = System(
+        xyz="H 0 0 -0.7\nH 0 0 0.7",
+        unit="bohr",
+        basis_set="sto-6g",
+        auxiliary_basis_set="cc-pVTZ-JKFIT",
+        symmetry=True,
+    )
+    rhf = RHF(charge=0)(system)
+    rhf.run()
+    assert rhf.mos.irrep_indices[0][0] != rhf.mos.irrep_indices[0][1]
+    return rhf
+
+
+@pytest.mark.parametrize(
+    "option", ["ci_vector_guess", "guess_dets", "pinned_guess_dets"]
+)
+def test_sci_rejects_wrong_irrep(h2, option):
+    """The open-shell determinant belongs to a different irrep from the ground state."""
+    d = Determinant("ab")
+    guess = [[(d, 1.0)]] if option == "ci_vector_guess" else [d]
+    solver = SelectedCISolver(
+        states=State(nel=2, multiplicity=1, ms=0.0, symmetry=0),
+        active_orbitals=2,
+        sci_params=SelectedCIParams(guess_occ_window=1, guess_vir_window=1),
+        **{option: guess},
+    )
+    with pytest.raises(ValueError, match=f"{option}.*irrep"):
+        CI(solver)(h2).run()
+
+
+def test_sci_automatic_guess_respects_irrep(h2):
+    """Automatic guesses for the excited singlet must exclude the lower ground state."""
+    g, u = h2.mos.irrep_indices[0]
+
+    def guess_energy(dets):
+        solver = SelectedCISolver(
+            states=State(nel=2, multiplicity=1, ms=0.0, symmetry=g ^ u),
+            active_orbitals=2,
+            sci_params=SelectedCIParams(guess_occ_window=1, guess_vir_window=1),
+            guess_dets=dets,
+        )
+        CI(solver)(h2).run()
+        return solver.sub_solvers[0].guess_energies[0]
+
+    assert guess_energy(None) == approx(guess_energy([Determinant("ab")]))
+
+
+def test_sci_pinned_and_duplicate_candidates(h2):
+    """Pins and repeats must leave room for the higher-energy determinant."""
+    ground, excited = Determinant("20"), Determinant("02")
+
+    def guess_energy(candidates, limit, pinned=None):
+        solver = SelectedCISolver(
+            states=State(nel=2, multiplicity=1, ms=0.0),
+            active_orbitals=2,
+            guess_dets=candidates,
+            pinned_guess_dets=pinned,
+            davidson_liu_params=DavidsonLiuParams(
+                guess_per_root=1, ndets_per_guess=limit
+            ),
+        )
+        CI(solver)(h2).run()
+        return solver.sub_solvers[0].guess_energies[0]
+
+    reference = guess_energy([ground, excited], 2)
+    assert reference < h2.E - 1e-5
+    assert guess_energy([ground, excited], 1, [ground]) == approx(reference)
+    assert guess_energy([ground, ground, excited], 2) == approx(reference)
+
+
+@pytest.mark.parametrize("window", [0, 1])
+def test_sci_automatic_guess_too_small(h2, window):
+    # A zero window gives only the HF determinant. The two open-shell determinants
+    # in the excited irrep also span just one singlet after spin projection.
+    g, u = h2.mos.irrep_indices[0]
+    solver = SelectedCISolver(
+        states=State(nel=2, multiplicity=1, ms=0.0, symmetry=g ^ u if window else 0),
+        active_orbitals=2,
+        nroots=2,
+        sci_params=SelectedCIParams(guess_occ_window=window, guess_vir_window=window),
+    )
+    with pytest.raises(ValueError, match="fewer than the 2 roots"):
+        CI(solver)(h2).run()
 
 
 def test_rel_sci_guesses():

@@ -277,6 +277,12 @@ class _CISingleStateSolver:
 
         # If there is only one determinant, we can skip calling the eigensolver
         if self.ndet == 1:
+            # Validate the initial guess once, even though Davidson is unnecessary.
+            if not self.executed:
+                if self.ci_vector_guess is not None:
+                    self._ci_vector_guess_vectors()
+                else:
+                    self._guess_basis_indices(Hdiag)
             self.evals = np.array([Hdiag[0]])
             self.evecs = np.ones((1, 1))
             logger.log(
@@ -431,24 +437,8 @@ class _CISingleStateSolver:
             self.dets, self.spin_adapter, I, J
         )
 
-    def _build_guess_vectors(self, Hdiag):
-        """Build the guess vectors for the CI calculation."""
-        # 1. If ci_vector_guess'es are given, add those to the eigensolver and return
-        if self.ci_vector_guess is not None:
-            guess_mat = self._ci_vector_guess_vectors()
-            logger.log(
-                f"Number of guess states (ci_vector_guess): {guess_mat.shape[1]}",
-                self.log_level,
-            )
-            self.eigensolver.add_guesses(guess_mat)
-            return
-
-        # 2. Else, build a guess Hamiltonian is a basis, which is given by
-        #   - CSFs in guess_dets (converted from determinants), if it is provided
-        #   - all CSFs in the CI space
-        #   both
-        # the candidates are narrowed by energy below,
-        # while the pinned basis functions alwaus stay in the basis
+    def _guess_basis_indices(self, Hdiag):
+        """Select the guess basis by energy, add pins, and check the root count."""
         if self.guess_dets is None:
             candidates = np.arange(self.basis_size)
         else:
@@ -481,6 +471,21 @@ class _CISingleStateSolver:
                 f"The guess space of {self.state} has {nguess_dets} basis functions, "
                 f"fewer than the {self.nroot} roots requested."
             )
+        return indices
+
+    def _build_guess_vectors(self, Hdiag):
+        """Build the guess vectors for the CI calculation."""
+        if self.ci_vector_guess is not None:
+            guess_mat = self._ci_vector_guess_vectors()
+            logger.log(
+                f"Number of guess states (ci_vector_guess): {guess_mat.shape[1]}",
+                self.log_level,
+            )
+            self.eigensolver.add_guesses(guess_mat)
+            return
+
+        indices = self._guess_basis_indices(Hdiag)
+        nguess_dets = len(indices)
         logger.log(f"Number of guess states: {self.num_guess_states}", self.log_level)
         logger.log(f"Number of guess basis: {nguess_dets}", self.log_level)
 

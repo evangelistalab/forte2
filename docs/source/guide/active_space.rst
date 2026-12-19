@@ -267,9 +267,9 @@ candidates, and the solver ranks and narrows them as in steps 1 to 3. In non-rel
 determinant brings in every CSF of its configuration, so a single open-shell determinant is enough
 to describe a spin-coupled state.
 
-To keep basis functions that the narrowing would drop, pass them as ``pinned_guess_dets``. Pinned
-determinants always join the guess space, on top of the narrowed candidates, and you can pin
-determinants with or without a ``guess_dets``::
+To keep basis functions that the narrowing would drop, pass them as ``pinned_guess_dets``. The
+solver removes duplicates and pinned determinants before ranking the candidates, then adds
+the pins to the guess space. You can pin determinants with or without ``guess_dets``::
 
     ci_solver = forte2.CISolver(
         states=forte2.State(nel=10, multiplicity=1, ms=0.0),
@@ -356,6 +356,10 @@ The guess options work as in CI, with two differences:
   of their configurations.
 - The solver starts from ``nroot`` vectors, not ``guess_per_root * nroot``. With
   ``ci_vector_guess``, the determinants of the guesses make up the initial space.
+
+Non-relativistic selected CI keeps automatic candidates in the requested irrep and rejects
+explicit guesses or pins in other irreps. If the guess space spans too few states after
+symmetry selection and any spin projection, widen the guess windows or supply more determinants.
 
 Relativistic solvers
 --------------------

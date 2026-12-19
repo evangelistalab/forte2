@@ -266,6 +266,35 @@ def test_ci_guess_inputs():
         small_basis.run()
 
 
+@pytest.mark.parametrize(
+    "option", ["ci_vector_guess", "guess_dets", "pinned_guess_dets"]
+)
+def test_single_determinant_ci_validates_guesses(option):
+    """The one-determinant shortcut still requires guesses in the active space."""
+    outside = Determinant("02")
+    guess = [[(outside, 1.0)]] if option == "ci_vector_guess" else [outside]
+    solver = CISolver(
+        states=State(nel=10, multiplicity=1, ms=0.0),
+        core_orbitals=4,
+        active_orbitals=1,
+        **{option: guess},
+    )
+    with pytest.raises(ValueError, match=f"{option}.*not in the CI space"):
+        CI(solver)(_hf_rhf()).run()
+
+
+@pytest.mark.parametrize("options", [{"guess_dets": []}, {"nroots": 2}])
+def test_single_determinant_ci_requires_enough_guesses(options):
+    solver = CISolver(
+        states=State(nel=10, multiplicity=1, ms=0.0),
+        core_orbitals=4,
+        active_orbitals=1,
+        **options,
+    )
+    with pytest.raises(ValueError, match="fewer than .* roots requested"):
+        CI(solver)(_hf_rhf()).run()
+
+
 def test_rel_ci_guesses():
     """User guesses for RelCISolver, with complex coefficients."""
     rhf = _hf_rhf()

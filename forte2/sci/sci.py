@@ -10,6 +10,7 @@ from forte2.lib.det import Determinant, Configuration, SlaterRules
 from forte2.lib.ci_helpers import SelectedCIHelper, CIStrings
 from forte2.helpers.table import AsciiTable
 from forte2.state import State, MOSpace
+from forte2.symmetry.sym_utils import irrep_product
 from forte2.helpers.comparisons import approx
 from forte2.helpers.davidsonliu import DavidsonLiuSolver
 from forte2.base_classes import CIBase
@@ -81,7 +82,7 @@ class _SelectedCISingleStateSolver:
     state: State = field(default=None)
     ints: RestrictedMOIntegrals = field(default=None)
     nroot: int = field(default=1)
-    active_orbsym: list[int] = field(default_factory=list)
+    active_orbsym: list[list[int]] = field(default_factory=list)
     do_test_rdms: bool = False
     die_if_not_converged: bool = False
     log_level: int = logger.VERBOSITY_DEBUG
@@ -106,6 +107,11 @@ class _SelectedCISingleStateSolver:
         self.gas_min = self.state.gas_min
         self.gas_max = self.state.gas_max
         self.eigensolver = None
+        spaces = self.active_orbsym or [[0] * self.norb]
+        self._orbital_irreps = [h for space in spaces for h in space]
+        self._check_guess_symmetry = not self.two_component and (
+            self.state.symmetry != 0 or any(self._orbital_irreps)
+        )
 
         assert self.sci_params.ci_algorithm.lower() in self._allowed_algorithms, (
             f"{type(self).__name__} supports CI algorithms "
@@ -530,11 +536,18 @@ class _SelectedCISingleStateSolver:
             candidates = self._generate_initial_guess_dets(
                 self.sci_params.guess_occ_window, self.sci_params.guess_vir_window
             )
+            if self._check_guess_symmetry:
+                candidates = [
+                    d for d in candidates if self._guess_irrep(d) == self.state.symmetry
+                ]
         else:
-            candidates = list(self.guess_dets)
+            candidates = list(dict.fromkeys(self.guess_dets))
             self._check_in_space(candidates, "guess_dets")
         pinned = list(self.pinned_guess_dets or [])
-        self._check_in_space(pinned, "pinned_guess_dets")
+        if pinned:
+            self._check_in_space(pinned, "pinned_guess_dets")
+            pinned_set = set(pinned)
+            candidates = [d for d in candidates if d not in pinned_set]
 
         # use the determinantal energies to refine the candidates
         # if there are more than needed for the initial guess
@@ -567,6 +580,11 @@ class _SelectedCISingleStateSolver:
         """Add the missing spin complements of the guess determinants."""
         return self._generate_spin_complement_pairs(dets)
 
+    def _guess_irrep(self, d):
+        """Doubly occupied orbitals contribute the totally symmetric irrep."""
+        socc = Configuration(d).get_socc_vec()
+        return irrep_product([self._orbital_irreps[i] for i in socc])
+
     def _check_in_space(self, dets, owner):
         """Raise if a determinant of owner is not in the CI space."""
         for d in dets:
@@ -579,10 +597,17 @@ class _SelectedCISingleStateSolver:
                 self._check_guess_dets([d])
             except ValueError as error:
                 raise ValueError(f"{owner} is not in the CI space: {error}") from None
+            if self._check_guess_symmetry:
+                irrep = self._guess_irrep(d)
+                if irrep != self.state.symmetry:
+                    raise ValueError(
+                        f"{owner} has the determinant {d.str(self.norb)} in irrep "
+                        f"{irrep}, expected irrep {self.state.symmetry}."
+                    )
 
     def _check_guess_space_size(self, nstates):
-        """Raise if explicit guess determinants span fewer states than the roots requested."""
-        if self.guess_dets is not None and nstates < self.nroot:
+        """Raise if the guess space after spin projection cannot span all roots."""
+        if nstates < self.nroot:
             raise ValueError(
                 f"The guess space of {self.state} spans {nstates} states, fewer than "
                 f"the {self.nroot} roots requested."
