@@ -1,16 +1,30 @@
 import numpy as np
 import pytest
 
-from forte2 import System, RHF, State, CI, CISolver, DMRGSolver, MCOptimizer, DMRGParams
+from forte2 import (
+    System,
+    RHF,
+    State,
+    CI,
+    CISolver,
+    DMRGSolver,
+    MCOptimizer,
+    AVAS,
+    Localizer,
+    DMRGParams,
+)
 from forte2.dmrg import BLOCK2_AVAILABLE
 from forte2.helpers.comparisons import approx, approx_abs
 
 pytestmark = pytest.mark.skipif(not BLOCK2_AVAILABLE, reason="block2 is not installed")
 
 
-def _dmrg_params(scratch, orbital_ordering="fiedler", twosite_to_onesite=None):
-    # Six sites, so a bond dimension of a few hundred is exact, and perturbative noise
-    # can't move a solve off an excited state it lands on
+def _dmrg_params(
+    scratch=None,
+    orbital_ordering="fiedler",
+    twosite_to_onesite=None,
+    **kwargs,
+):
     return DMRGParams(
         bond_dims=[200] * 4 + [400] * 4,
         noises=[1e-4] * 4 + [1e-6] * 2 + [0.0],
@@ -20,6 +34,7 @@ def _dmrg_params(scratch, orbital_ordering="fiedler", twosite_to_onesite=None):
         twosite_to_onesite=twosite_to_onesite,
         orbital_ordering=orbital_ordering,
         scratch=scratch,
+        **kwargs,
     )
 
 
@@ -69,7 +84,8 @@ def test_dmrg_rdms_vs_ci(tmp_path):
         nroots=nroots,
         core_orbitals=core_orbitals,
         active_orbitals=active_orbitals,
-        dmrg_params=_dmrg_params(str(tmp_path)),
+        # A shuffled chain checks that the RDMs come back in active-space order
+        dmrg_params=_dmrg_params(str(tmp_path), orbital_ordering=[3, 0, 5, 1, 4, 2]),
     )
     dmrg = CI(dmrg_solver, final_orbitals="original", do_transition_dipole=True)(rhf)
     dmrg.run()
@@ -115,6 +131,19 @@ def test_dmrg_rdms_vs_ci(tmp_path):
     )
     for pair, strength in ci_solver.oscillator_strengths.items():
         assert dmrg_solver.oscillator_strengths[pair] == approx_abs(strength, 1e-6)
+
+    for worker in dmrg_solver.sub_solvers:
+        assert worker._order.tolist() == [3, 0, 5, 1, 4, 2]
+    with pytest.raises(ValueError, match="orbital_ordering"):
+        _dmrg_params(orbital_ordering=[0, 0, 1])
+    short_order = DMRGSolver(
+        states=states[0],
+        core_orbitals=core_orbitals,
+        active_orbitals=active_orbitals,
+        dmrg_params=_dmrg_params(str(tmp_path), orbital_ordering=[0, 1, 2]),
+    )
+    with pytest.raises(ValueError, match="orbital_ordering has 3 indices"):
+        CI(short_order, final_orbitals="original")(rhf).run()
 
 
 def test_dmrgscf_two_orbitals(tmp_path):
@@ -230,3 +259,169 @@ def test_dmrgscf_state_averaged_h2o_with_symmetry(tmp_path):
         small.run()
         errors.append(np.asarray(small.E_ci) - np.asarray(casci.E_ci))
     assert errors[0][0] < 0.1 * errors[1][0]
+
+
+def test_dmrg_checkpoint_restart(tmp_path, monkeypatch):
+    """Restart a DMRGSCF calculation with one iteration of DMRGCI"""
+    xyz = """
+    O 0.0  0.000  0.117
+    H 0.0  0.757 -0.469
+    H 0.0 -0.757 -0.469
+    """
+    states = [
+        State(nel=10, multiplicity=1, ms=0.0),
+        State(nel=10, multiplicity=3, ms=0.0),
+    ]
+    nroots = [2, 1]
+    core_orbitals = [0]
+    active_orbitals = [1, 2, 3, 4, 5, 6]
+    checkpoint = tmp_path / "checkpoint"
+
+    system = System(xyz=xyz, basis_set="cc-pvdz", auxiliary_basis_set="cc-pvtz-jkfit")
+    rhf = RHF(charge=0, e_tol=1e-12)(system)
+
+    dmrg_solver = DMRGSolver(
+        states=states,
+        nroots=nroots,
+        core_orbitals=core_orbitals,
+        active_orbitals=active_orbitals,
+        dmrg_params=_dmrg_params(checkpoint=str(checkpoint)),
+    )
+    dmrgscf = MCOptimizer(dmrg_solver, final_orbitals="original")(rhf)
+    dmrgscf.run()
+    rdm = dmrgscf.make_average_rdm(2)
+    rhf.mos = dmrgscf.mos.copy()
+    order = dmrg_solver.sub_solvers[0]._order.copy()
+    dmrg_solver.cleanup()
+
+    # delete the scratch files to ensure restart from checkpoints
+    for f in checkpoint.glob("*-GS*"):
+        f.unlink()
+
+    # set a mock on DMRGDriver's cold_start method to ensure that it's not called
+    from pyblock2.driver.core import DMRGDriver
+
+    def cold_start(*args, **kwargs):
+        raise AssertionError("the restart did not load the checkpoint")
+
+    monkeypatch.setattr(DMRGDriver, "get_random_mps", cold_start)
+    restart_solver = DMRGSolver(
+        states=states,
+        nroots=nroots,
+        core_orbitals=core_orbitals,
+        active_orbitals=active_orbitals,
+        dmrg_params=_dmrg_params(checkpoint=str(checkpoint), orbital_ordering=order),
+    )
+    restart = CI(restart_solver, final_orbitals="original")(rhf)
+    restart.run()
+
+    assert np.asarray(restart.E) == approx(np.asarray(dmrgscf.E))
+    assert np.abs(restart.make_average_rdm(2) - rdm).max() < 1e-6
+
+    with pytest.raises(ValueError, match="scratch or checkpoint"):
+        _dmrg_params(scratch=str(tmp_path), checkpoint=str(checkpoint))
+
+
+@pytest.mark.parametrize(
+    "loc",
+    [
+        pytest.param(("iao", 4), marks=pytest.mark.slow),
+        ("mulliken", 2),
+        pytest.param(("lowdin", 2), marks=pytest.mark.slow),
+    ],
+)
+def test_dmrgci_with_localizer(tmp_path, loc):
+    # Stretched H10 chain run with DMRG at a very small bond dimension (32)
+    # PM-localized active orbitals gets near exact results,
+    # while the delocalized AVAS orbitals leave it far above CASCI.
+    rng = np.random.default_rng(42)
+    natoms = 10
+    bl = 2.0
+    xs = rng.uniform(low=-0.2, high=0.2, size=natoms) + np.linspace(
+        0, natoms * bl + 0.0001, natoms
+    )
+    xyz = "".join([f"H {x} 0 0\n" for x in xs])
+    system = System(
+        xyz=xyz,
+        basis_set="cc-pvdz",
+        auxiliary_basis_set="cc-pvtz-jkfit",
+        minao_basis_set="ano-r0",
+    )
+    rhf = RHF(charge=0)(system)
+    avas = AVAS(subspace=["H(1s)"], cas=(natoms, natoms))(rhf)
+    loc = Localizer(charges=loc[0], exponent=loc[1])(avas)
+    state = State(system=system, charge=0, multiplicity=1, ms=0.0)
+    dmrg_params = DMRGParams(
+        bond_dims=[32],
+        noises=[1e-4] * 4 + [1e-5] * 4 + [0.0],
+        noise_type="DensityMatrix",
+        davidson_tols=[1e-10],
+        n_sweeps=15,
+        tol=1e-8,
+        iprint=0,
+        scratch=str(tmp_path),
+    )
+    # CASCI(10,10) with CISolver
+    E_casci = -4.926776354479
+
+    loc_solver = DMRGSolver(states=state, dmrg_params=dmrg_params)
+    dmrg_loc = CI(loc_solver)(loc)
+    dmrg_loc.run()
+    assert dmrg_loc.E == approx_abs(E_casci, 5e-6)
+
+    # The delocalized run won't converge to tol at this bond dimension
+    deloc_solver = DMRGSolver(states=state, dmrg_params=dmrg_params)
+    dmrg_deloc = CI(deloc_solver, die_if_not_converged=False)(avas)
+    dmrg_deloc.run()
+
+    assert dmrg_deloc.E != approx_abs(E_casci, 5e-6)
+
+
+@pytest.mark.slow
+def test_dmrgscf_with_localizer(tmp_path):
+    rng = np.random.default_rng(42)
+    natoms = 10
+    bl = 2.0
+    xs = rng.uniform(low=-0.2, high=0.2, size=natoms) + np.linspace(
+        0, natoms * bl + 0.0001, natoms
+    )
+    xyz = "".join([f"H {x} 0 0\n" for x in xs])
+    system = System(
+        xyz=xyz,
+        basis_set="cc-pvdz",
+        auxiliary_basis_set="cc-pvtz-jkfit",
+        minao_basis_set="ano-r0",
+    )
+    rhf = RHF(charge=0)(system)
+    avas = AVAS(subspace=["H(1s)"], cas=(natoms, natoms))(rhf)
+    loc = Localizer(charges="mulliken", exponent=2)(avas)
+    state = State(system=system, charge=0, multiplicity=1, ms=0.0)
+    dmrg_params = DMRGParams(
+        bond_dims=[32],
+        noises=[1e-4] * 4 + [1e-5] * 4 + [0.0],
+        noise_type="DensityMatrix",
+        davidson_tols=[1e-10],
+        n_sweeps=15,
+        tol=1e-8,
+        iprint=0,
+        scratch=str(tmp_path),
+    )
+    # CASSCF(10,10) with CISolver
+    E_casscf = -5.0554516884
+
+    loc_solver = DMRGSolver(states=state, dmrg_params=dmrg_params)
+    dmrg_loc = MCOptimizer(loc_solver, final_orbitals="original")(loc)
+    dmrg_loc.run()
+    assert dmrg_loc.E == approx_abs(E_casscf, 5e-6)
+
+    # The delocalized run won't converge to tol at this bond dimension
+    deloc_solver = DMRGSolver(states=state, dmrg_params=dmrg_params)
+    dmrg_deloc = MCOptimizer(
+        deloc_solver,
+        die_if_not_converged=False,
+        maxiter=10,
+        final_orbitals="original",
+    )(avas)
+    dmrg_deloc.run()
+
+    assert dmrg_deloc.E != approx_abs(E_casscf, 5e-6)
