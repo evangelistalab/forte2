@@ -11,11 +11,16 @@
 #include "helpers/memory.h"
 
 #include "ci/ci_strings.h"
+#include "ci/ci_workspace.h"
+#include "ci/ci_connections.h"
 #include "determinant/rel_slater_rules.h"
 #include "ci/ci_sigma_builder.h"
 
 namespace forte2 {
 
+/// @brief Compute sigma vectors and reduced density matrices for two-component CI.
+/// @details CIStrings stores the spinor occupations in the alpha strings. This class stores
+/// the complex integrals and contraction buffers for the Harrison-Zarrabian algorithm.
 class RelCISigmaBuilder {
   public:
     // == Class Constructor ==
@@ -27,8 +32,8 @@ class RelCISigmaBuilder {
 
     // == Class Public Functions ==
 
-    /// @brief Set the memory size for temporary buffers in bytes. Use before calling Hamiltonian().
-    /// @param mb Memory size in megabytes (default is 1 GB)
+    /// @brief Set the contraction buffer limit in MiB. Use before calling Hamiltonian().
+    /// @param mb Memory size in MiB (default is 1024 MiB)
     void set_memory(int mb);
 
     /// @brief Get the name of the current sigma build algorithm
@@ -110,30 +115,20 @@ class RelCISigmaBuilder {
     CIAlgorithm algorithm_ = CIAlgorithm::Harrison_Zarrabian;
     /// @brief The CIStrings object containing the determinant classes and their properties
     const CIStrings& lists_;
+    const CIOrbitalIrrepBlocks orbital_rows_ = CIOrbitalIrrepBlocks::orbitals(lists_);
+    const CIOrbitalIrrepBlocks spinor_pairs_ = CIOrbitalIrrepBlocks::strict_pairs(lists_);
     /// @brief The scalar energy
     double E_;
     /// @brief Object for computing the energy and Slater determinants
     RelSlaterRules rel_slater_rules_;
-    /// @brief Memory size for temporary buffers in bytes (default 1 GB)
-    size_t memory_size_ = 1073741824;
     /// @brief logging level for the class
     int log_level_ = 3;
 
     // == Class Private Functions/Data ==
 
-    /// @brief Temporary vectors used for gathering and scattering blocks of the CI matrix
-    /// These vectors are allocated when the class is constructed and resized as needed
-    mutable std::vector<std::complex<double>> TR;
-    mutable std::vector<std::complex<double>> TL;
-
-    /// @brief Temporary vectors used to store blocks of data of the form
-    /// L(op,K,L) = <K|op|I> C_{IL}
-    /// where `op` is an operator, K is a state in N, N-1, or N-2 electron strings
-    /// while I and L are alpha/beta string
-    /// These vectors are allocated on the first call to the Hamiltonian function
-    /// and resized as needed
-    mutable std::vector<std::complex<double>> Kblock1_;
-    mutable std::vector<std::complex<double>> Kblock2_;
+    /// Connection tables depend only on the CI space. The workspace is reused across calls.
+    mutable CIConnections connections_{lists_};
+    mutable CIWorkspace<std::complex<double>> workspace_;
 
     /// @brief Scalar contribution to the sigma vector |sigma> = E |basis>
     void H0(std::span<std::complex<double>> basis, std::span<std::complex<double>> sigma) const;
@@ -166,26 +161,11 @@ class RelCISigmaBuilder {
     void H2_hz_same_spin(std::span<std::complex<double>> basis,
                          std::span<std::complex<double>> sigma) const;
 
-    std::tuple<std::span<std::complex<double>>, std::span<std::complex<double>>, size_t>
-    get_Kblock_spans(size_t nrows, size_t ncols) const;
-
-    /// Accumulate a packed spinor RDM rdm_data[nrows x nrows] by contracting over hole strings.
-    template <typename GetHoleList, typename OrbitalIndex>
+    /// Contract a spinor density over shared hole strings and restore canonical orbital order.
+    template <size_t NHoles>
     void contract_spinor_rdm(np_vector_complex C_left, np_vector_complex C_right,
-                             std::complex<double>* rdm_data, size_t nrows,
-                             const StringAddress& holes, GetHoleList get_hole_list,
-                             OrbitalIndex orbital_index) const;
+                             std::complex<double>* rdm_data,
+                             const CIOrbitalIrrepBlocks& orbitals) const;
 };
-
-[[nodiscard]] std::span<std::complex<double>> gather_block(std::span<std::complex<double>> source,
-                                                           std::span<std::complex<double>> dest,
-                                                           Spin spin, const CIStrings& lists,
-                                                           int class_Ia, int class_Ib);
-
-void zero_block(std::span<std::complex<double>> dest, Spin spin, const CIStrings& lists,
-                int class_Ia, int class_Ib);
-
-void scatter_block(std::span<std::complex<double>> source, std::span<std::complex<double>> dest,
-                   Spin spin, const CIStrings& lists, int class_Ia, int class_Ib);
 
 } // namespace forte2

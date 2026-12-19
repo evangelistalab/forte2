@@ -1,109 +1,100 @@
-#include "helpers/timer.hpp"
 #include "helpers/np_matrix_functions.h"
 #include "helpers/np_vector_functions.h"
 
 #include "ci_sigma_builder.h"
-#include "ci_strings_makers.h"
+#include "ci_one_rdm.h"
+#include "helpers/blas.h"
 
 namespace forte2 {
 
-np_matrix CISigmaBuilder::compute_s_1trdm(const CISigmaBuilder& sigmabuilder_right,
-                                          np_vector C_left, np_vector C_right, Spin spin) const {
-    const auto& sigmabuilder_left = *this;
+namespace {
+/// For different GAS partitions the same spectator can have different class and
+/// rank labels. Match by bit string and group the resulting ranks by bra class.
+void accumulate_repartitioned_1rdm(const CIStrings& bra_space, const CIStrings& ket_space,
+                                   Spin spin, std::span<double> left, std::span<double> right,
+                                   std::span<double> bra_scratch, std::span<double> ket_scratch,
+                                   np_matrix& rdm) {
+    auto density = rdm.view();
+    const auto spectator_spin = is_alpha(spin) ? Spin::Beta : Spin::Alpha;
+    const auto& ket_strings = ket_space.strings(spin);
+    const auto& bra_strings = bra_space.strings(spin);
+    const auto& ket_spectators = ket_space.strings(spectator_spin);
+    const auto& bra_spectators = bra_space.strings(spectator_spin);
+    std::vector<LocalStringAddress> ket_addresses(ket_space.ngas_spaces());
+    std::vector<LocalStringAddress> bra_addresses(bra_space.ngas_spaces());
+    occupation_t bra_occupation(bra_space.ngas_spaces());
 
-    const auto& lists_left = sigmabuilder_left.lists_;
-    const auto& lists_right = sigmabuilder_right.lists_;
-
-    // Get the number of electrons
-    const auto na_left = lists_left.na();
-    const auto nb_left = lists_left.nb();
-    const auto na_right = lists_right.na();
-    const auto nb_right = lists_right.nb();
-    const auto norb = lists_left.norb();
-
-    if (lists_left.norb() != lists_right.norb()) {
-        throw std::runtime_error("FCI transition RDMs: The number of MOs must be the same in "
-                                 "the two wave functions.");
-    }
-
-    if (na_left != na_right or nb_left != nb_right) {
-        throw std::runtime_error("FCI transition RDMs: The number of alpha and beta electrons "
-                                 "must be the same in the "
-                                 "two wave functions.");
-    }
-    auto rdm = make_zeros<nb::numpy, double, 2>({norb, norb});
-    if ((is_alpha(spin) and (na_left < 1)) or (is_beta(spin) and (nb_left < 1)) or (norb < 1))
-        return rdm;
-
-    auto rdm_view = rdm.view();
-
-    const auto& alpha_address_left = lists_left.alpha_address();
-    const auto& beta_address_left = lists_left.beta_address();
-    const auto& alpha_address_right = lists_right.alpha_address();
-    const auto& beta_address_right = lists_right.beta_address();
-
-    // Compute the lists that map the strings of the right and left wave functions. We only need
-    // strings for the part that is left untouched by the a^+_p a_q operator.
-    auto string_list = find_string_map(lists_left, lists_right, spin);
-    // Compute the VO lists that map the strings of the right and left wave functions. We only
-    // need strings for the part that is affected by the a^+_p a_q operator.
-    VOListMap vo_list_map = find_ov_string_map(lists_left, lists_right, spin);
-
-    auto Cl_span = vector::as_span<double>(C_left);
-    auto Cr_span = vector::as_span<double>(C_right);
-
-    // Here we compute the RDMs for the case of different irreps
-    // <Ja|a^{+}_p a_q|Ia> CL_{Ja,K} CR_{Ia,K}
-
-    // loop over blocks of matrix C
-    for (const auto& [nI, class_Ia, class_Ib] : lists_right.determinant_classes()) {
-        if (lists_right.block_size(nI) == 0)
-            continue;
-
-        auto tr =
-            gather_block(Cr_span, sigmabuilder_right.TR, spin, lists_right, class_Ia, class_Ib);
-
-        for (const auto& [nJ, class_Ja, class_Jb] : lists_left.determinant_classes()) {
-            // check if the string class on which we don't act is the same for I and J
-            // here we cannot assume that the two classes must coincide. So we just check if
-            // there are elements in the string list for the given pair of classes
-            if (is_alpha(spin)) {
-                if (string_list.count(std::make_pair(class_Ib, class_Jb)) == 0)
-                    continue;
-            } else {
-                if (string_list.count(std::make_pair(class_Ia, class_Ja)) == 0)
-                    continue;
-            }
-
-            if (lists_left.block_size(nJ) == 0)
+    for (const auto& ket : ket_space.blocks()) {
+        const auto cr = gather_block(right, ket_scratch, spin, ket);
+        const auto ket_spectator_size = ket.spectator_size(spin);
+        const int ket_class = ket.string_class(spin);
+        const int ket_spectator = ket.spectator_class(spin);
+        std::map<int, std::vector<std::pair<size_t, size_t>>> spectator_map;
+        for (size_t i = 0; i < ket_spectator_size; ++i) {
+            const auto string = ket_spectators.string_at(ket_spectator, i, ket_addresses);
+            const auto j = bra_spectators.find(string, bra_addresses, bra_occupation);
+            if (j)
+                spectator_map[j->string_class].emplace_back(i, j->rank);
+        }
+        for (const auto& bra : bra_space.blocks()) {
+            const auto it = spectator_map.find(bra.spectator_class(spin));
+            if (it == spectator_map.end())
                 continue;
-
-            auto tl = gather_block(Cl_span, TL, spin, lists_left, class_Ja, class_Jb);
-
-            const auto& string_list_block = is_alpha(spin)
-                                                ? string_list[std::make_pair(class_Ib, class_Jb)]
-                                                : string_list[std::make_pair(class_Ia, class_Ja)];
-
-            const auto& pq_vo_list = is_alpha(spin)
-                                         ? vo_list_map[std::make_pair(class_Ia, class_Ja)]
-                                         : vo_list_map[std::make_pair(class_Ib, class_Jb)];
-
-            const size_t maxL_left = is_alpha(spin) ? beta_address_left->strpcls(class_Jb)
-                                                    : alpha_address_left->strpcls(class_Ja);
-
-            const size_t maxL_right = is_alpha(spin) ? beta_address_right->strpcls(class_Ib)
-                                                     : alpha_address_right->strpcls(class_Ia);
-
-            for (const auto& [pq, vo_list] : pq_vo_list) {
-                const auto& [p, q] = pq;
-                double rdm_element = 0.0;
-                for (const auto& [sign, I, J] : vo_list) {
-                    for (const auto& [Ip, Jp] : string_list_block)
-                        rdm_element += sign * tl[J * maxL_left + Jp] * tr[I * maxL_right + Ip];
-                }
-                rdm_view(p, q) += rdm_element;
+            const int bra_class = bra.string_class(spin);
+            const auto bra_spectator_size = bra.spectator_size(spin);
+            const auto cl = gather_block(left, bra_scratch, spin, bra);
+            for (size_t i = 0; i < ket_strings.size(ket_class); ++i) {
+                const auto string = ket_strings.string_at(ket_class, i, ket_addresses);
+                string.for_each_set_bit([&](size_t q) {
+                    auto hole = string;
+                    const auto annihilation = hole.destroy_unchecked(q);
+                    for (size_t p = 0; p < bra_space.norb(); ++p) {
+                        if (hole.get_bit(p))
+                            continue;
+                        auto result = hole;
+                        const auto sign = annihilation * result.create_unchecked(p);
+                        const auto j = bra_strings.find(result, bra_addresses, bra_occupation);
+                        if (!j || j->string_class != bra_class)
+                            continue;
+                        for (const auto& [ket_rank, bra_rank] : it->second)
+                            density(p, q) += sign * cl[j->rank * bra_spectator_size + bra_rank] *
+                                             cr[i * ket_spectator_size + ket_rank];
+                    }
+                });
             }
         }
+    }
+}
+} // namespace
+
+np_matrix CISigmaBuilder::compute_s_1trdm(const CISigmaBuilder& sigmabuilder_right,
+                                          np_vector C_left, np_vector C_right, Spin spin) const {
+    const auto& bra = lists_;
+    const auto& ket = sigmabuilder_right.lists_;
+    if (bra.norb() != ket.norb())
+        throw std::runtime_error("FCI transition RDMs: The number of MOs must be the same in "
+                                 "the two wave functions.");
+    if (bra.na() != ket.na() || bra.nb() != ket.nb())
+        throw std::runtime_error("FCI transition RDMs: The number of alpha and beta electrons "
+                                 "must be the same in the two wave functions.");
+    if (&bra == &ket)
+        return compute_s_1rdm(C_left, C_right, spin);
+
+    auto rdm = make_zeros<nb::numpy, double, 2>({bra.norb(), bra.norb()});
+    if ((is_alpha(spin) ? bra.na() : bra.nb()) == 0)
+        return rdm;
+
+    const auto left = vector::as_span<double>(C_left);
+    const auto right = vector::as_span<double>(C_right);
+    const bool same_gas_layout = bra.orbital_irreps() == ket.orbital_irreps() &&
+                                 bra.nirrep() == ket.nirrep() && bra.gas_size() == ket.gas_size();
+    if (same_gas_layout) {
+        const OneElectronConnections connections(bra, ket, spin);
+        accumulate_one_rdm<double>(ket, connections, spin, left, right, bra_transpose_,
+                                   sigmabuilder_right.ket_transpose_, rdm.view());
+    } else {
+        accumulate_repartitioned_1rdm(bra, ket, spin, left, right, bra_transpose_,
+                                      sigmabuilder_right.ket_transpose_, rdm);
     }
     return rdm;
 }

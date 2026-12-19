@@ -36,19 +36,6 @@ RelCISigmaBuilder::RelCISigmaBuilder(const CIStrings& lists, double E, np_matrix
         throw std::runtime_error("RelCISigmaBuilder requires C1 strings (every orbital irrep and "
                                  "the target irrep must be 0).");
 
-    // Find the size of the largest symmetry block
-    size_t max_size = 0;
-    for (auto const& [nI, class_Ia, class_Ib] : lists.determinant_classes()) {
-        max_size = std::max(lists.block_size(nI), max_size);
-    }
-
-    LOG(log_level_) << "\nAllocating CI temporary buffers of size 2 x " << max_size << " ("
-                    << 2 * max_size * sizeof(std::complex<double>) / (1024 * 1024) << " MB).\n";
-
-    // Resize the TR and TL vectors to the maximum block size
-    TR.resize(max_size);
-    TL.resize(max_size);
-
     set_Hamiltonian(E, H, V);
 }
 
@@ -61,14 +48,7 @@ std::string RelCISigmaBuilder::get_algorithm() const {
     }
 }
 
-void RelCISigmaBuilder::set_memory(int mb) {
-    if (mb < 0) {
-        throw std::invalid_argument("CI builder memory must be non-negative.");
-    }
-    memory_size_ = static_cast<size_t>(mb) * 1024 * 1024; // Convert MB to bytes
-    std::vector<std::complex<double>>{}.swap(Kblock1_);
-    std::vector<std::complex<double>>{}.swap(Kblock2_);
-}
+void RelCISigmaBuilder::set_memory(int mb) { workspace_.set_memory(mb); }
 
 void RelCISigmaBuilder::set_Hamiltonian(std::optional<double> E, std::optional<np_matrix_complex> H,
                                         std::optional<np_tensor4_complex> V) {
@@ -107,35 +87,17 @@ void RelCISigmaBuilder::set_Hamiltonian(std::optional<double> E, std::optional<n
 }
 
 void RelCISigmaBuilder::update_h_hz(np_matrix_complex& H) {
-    const size_t norb = lists_.norb();
-    h_hz.resize(norb * norb);
     auto h = H.view();
-    for (size_t p = 0; p < norb; ++p) {
-        for (size_t q = 0; q < norb; ++q) {
-            h_hz[p * norb + q] = h(p, q);
-        }
-    }
+    orbital_rows_.pack_matrix(h_hz, [&](size_t p, size_t q) { return h(p, q); });
 }
 
 void RelCISigmaBuilder::update_v_hz(np_tensor4_complex& V) {
-    const size_t norb = lists_.norb();
-    const size_t npairs = (norb * (norb - 1)) / 2; // Number of pairs (p, r) with p > r
-    v_pr_qs.resize(npairs * npairs);
     auto v = V.view();
-
-    // Loop over all pairs (p, r) and (q, s) to fill v_pr_qs with p > r and q > s.
-    // V is given in physicist's notation <pq|rs> and antisymmetrized here on the fly.
-    for (int p = 1; p < norb; ++p) {
-        for (int r = 0; r < p; ++r) {
-            const auto pr_index = (p * (p - 1)) / 2 + r;
-            for (int q = 1; q < norb; ++q) {
-                for (int s = 0; s < q; ++s) {
-                    const auto qs_index = pair_index_gt(q, s);
-                    v_pr_qs[pr_index * npairs + qs_index] = v(p, r, q, s) - v(p, r, s, q);
-                }
-            }
-        }
-    }
+    spinor_pairs_.pack_pair_matrix(v_pr_qs, inv_pair_index_gt<size_t>, [&](auto pr, auto qs) {
+        const auto [p, r] = pr;
+        const auto [q, s] = qs;
+        return v(p, r, q, s) - v(p, r, s, q);
+    });
 }
 
 void RelCISigmaBuilder::Hamiltonian(np_vector_complex basis, np_vector_complex sigma) const {
@@ -168,61 +130,6 @@ void RelCISigmaBuilder::sigma_two_electron(np_vector_complex basis, np_vector_co
 void RelCISigmaBuilder::H0(std::span<std::complex<double>> basis,
                            std::span<std::complex<double>> sigma) const {
     add(basis.size(), static_cast<std::complex<double>>(E_), basis.data(), 1, sigma.data(), 1);
-}
-
-std::span<std::complex<double>> gather_block(std::span<std::complex<double>> source,
-                                             std::span<std::complex<double>> dest, Spin spin,
-                                             const CIStrings& lists, int class_Ia, int class_Ib) {
-    const auto block_index = lists.string_class()->block_index(class_Ia, class_Ib);
-    const auto offset = lists.block_offset(block_index);
-    const auto maxIa = lists.alpha_address()->strpcls(class_Ia);
-    const auto maxIb = lists.beta_address()->strpcls(class_Ib);
-
-    if (is_alpha(spin)) {
-        std::span<std::complex<double>> dest_span(source.data() + offset, maxIa * maxIb);
-        return dest_span;
-    }
-    for (size_t Ia{0}; Ia < maxIa; ++Ia)
-        for (size_t Ib{0}; Ib < maxIb; ++Ib)
-            dest[Ib * maxIa + Ia] = source[offset + Ia * maxIb + Ib];
-    return dest;
-}
-
-void zero_block(std::span<std::complex<double>> dest, Spin spin, const CIStrings& lists,
-                int class_Ia, int class_Ib) {
-    const auto maxIa = lists.alpha_address()->strpcls(class_Ia);
-    const auto maxIb = lists.beta_address()->strpcls(class_Ib);
-
-    if (is_alpha(spin)) {
-        for (size_t Ia{0}; Ia < maxIa; ++Ia)
-            for (size_t Ib{0}; Ib < maxIb; ++Ib)
-                dest[Ia * maxIb + Ib] = 0.0;
-    } else {
-        for (size_t Ib{0}; Ib < maxIb; ++Ib)
-            for (size_t Ia{0}; Ia < maxIa; ++Ia)
-                dest[Ib * maxIa + Ia] = 0.0;
-    }
-}
-
-void scatter_block(std::span<std::complex<double>> source, std::span<std::complex<double>> dest,
-                   Spin spin, const CIStrings& lists, int class_Ia, int class_Ib) {
-    size_t maxIa = lists.alpha_address()->strpcls(class_Ia);
-    size_t maxIb = lists.beta_address()->strpcls(class_Ib);
-
-    auto block_index = lists.string_class()->block_index(class_Ia, class_Ib);
-    auto offset = lists.block_offset(block_index);
-
-    if (is_alpha(spin)) {
-        // Add m to C
-        for (size_t I{0}, maxI{maxIa * maxIb}; I < maxI; ++I)
-            // for (size_t Ib{0}; Ib < maxIb; ++Ib)
-            dest[offset + I] += source[I];
-    } else {
-        // Add m transposed to C
-        for (size_t Ia{0}; Ia < maxIa; ++Ia)
-            for (size_t Ib{0}; Ib < maxIb; ++Ib)
-                dest[offset + Ia * maxIb + Ib] += source[Ib * maxIa + Ia];
-    }
 }
 
 np_vector_complex RelCISigmaBuilder::form_Hdiag(const std::vector<Determinant>& dets) const {
