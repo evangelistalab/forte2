@@ -19,7 +19,7 @@ from forte2 import (
 )
 from forte2.sci import RelSelectedCISolver
 from forte2.helpers.comparisons import approx
-from forte2.lib import sparse_ops
+from forte2.lib import rdms, sparse_ops
 from forte2.lib.det import SpinorDeterminant, RelSlaterRules, make_hamiltonian_matrix
 from forte2.lib.ci_helpers import RelSelectedCIHelper
 from forte2.lib.sparse_ops import SparseState
@@ -555,27 +555,39 @@ def test_rel_sci_sigma_builder_agrees_with_sparse():
 
 @pytest.mark.slow
 def test_rel_sci_reference_rdms_beyond_64_spinors():
-    """The SparseState reference 1- and 2-RDMs match the production ones above spinor 64."""
-    system = System(
-        xyz="H 0.0 0.0 0.0\nH 0.0 0.0 1.4",
-        basis_set="aug-cc-pvtz",
-        auxiliary_basis_set="cc-pVTZ-JKFIT",
-        unit="bohr",
-    )
-    scf = GHF(charge=0, e_tol=1e-12)(system)
-    sci = CI(
-        RelSelectedCISolver(
-            nel=2,
-            active_orbitals=66,
-            sci_params=SelectedCIParams(var_threshold=5e-2, pt2_threshold=0.0),
-        )
-    )(scf)
-    sci.run()
+    """Compare selected CI and SparseState RDMs across the 64-bit word boundary."""
+    # A selection threshold cannot guarantee that spinors 64 and 65 are occupied.
+    nspinor = 66
+    dets = []
+    for occupied in [(0, 1), (0, 64), (63, 65), (64, 65)]:
+        det = SpinorDeterminant.zero()
+        for p in occupied:
+            det.set(p, True)
+        dets.append(det)
+    coeffs = np.array([[0.5], [0.5j], [0.5], [-0.5j]])
 
-    solver = sci.ci_solver.sub_solvers[0]
-    rdm1 = sci.make_rdm(0, order=1, spin_type="so")
-    rdm2 = sci.make_rdm(0, order=2, spin_type="so")
-    # the selected determinants reach spinors 64 and 65
-    assert np.abs(rdm2[64:]).max() > 1e-3
-    assert np.allclose(make_so_1rdm_debug(solver, 0), rdm1, atol=1e-12)
-    assert np.allclose(make_so_2rdm_debug(solver, 0), rdm2, atol=1e-12)
+    # The helper requires integrals, but the RDMs depend only on the CI vector.
+    helper = RelSelectedCIHelper(
+        nspinor,
+        dets,
+        coeffs,
+        0.0,
+        np.zeros((nspinor, nspinor), dtype=complex),
+        np.zeros((nspinor,) * 4, dtype=complex),
+        0,
+    )
+    rdm1 = helper.so_1rdm(0, 0)
+    rdm2 = helper.so_2rdm(0, 0)
+    del helper  # Release the integrals before allocating the reference 2-RDM.
+
+    # Check the phase of a single and a double excitation across the boundary.
+    assert rdm1[63, 64] == pytest.approx(-0.25j, abs=1e-12)
+    assert rdm2[64, 65, 0, 1] == pytest.approx(0.25j, abs=1e-12)
+
+    state = SparseState({d.to_determinant(): c for d, c in zip(dets, coeffs[:, 0])})
+    np.testing.assert_allclose(
+        rdm1, rdms.compute_1rdm_2c(state, state, nspinor), atol=1e-12, rtol=0
+    )
+    np.testing.assert_allclose(
+        rdm2, rdms.compute_2rdm_2c(state, state, nspinor), atol=1e-12, rtol=0
+    )
