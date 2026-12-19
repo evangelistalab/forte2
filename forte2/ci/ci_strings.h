@@ -180,12 +180,12 @@ class CIStrings {
     size_t na_;
     /// The number of beta electrons
     size_t nb_;
+    /// The number of irreps: the smallest power of two above every orbital and target irrep
+    int nirrep_;
     /// The symmetry of the state
     const int symmetry_;
     /// The symmetry of the orbitals
     const std::vector<std::vector<int>> orbital_symmetry_;
-    /// The number of irreps
-    size_t nirrep_;
     /// The total number of correlated molecular orbitals
     size_t norb_;
     /// The symmetry of the correlated molecular orbitals
@@ -308,7 +308,7 @@ class CIStrings {
             } else if constexpr (std::is_same_v<T, H3StringSubstitution>) {
                 return empty_3h_list;
             } else {
-                throw std::runtime_error("Unsupported HList type");
+                static_assert(false, "Unsupported hole substitution type");
             }
         }
         return map_ref.at(key);

@@ -15,13 +15,12 @@ from forte2 import (
     State,
     System,
     X2CParams,
+    SelectedCIParams,
 )
-from forte2 import CI
 from forte2.sci import RelSelectedCISolver
 from forte2.helpers.comparisons import approx
-from forte2.base_classes.params import SelectedCIParams
 from forte2.lib import sparse_ops
-from forte2.lib.det import SpinorDeterminant, RelSlaterRules
+from forte2.lib.det import SpinorDeterminant, RelSlaterRules, make_hamiltonian_matrix
 from forte2.lib.ci_helpers import RelSelectedCIHelper
 from forte2.lib.sparse_ops import SparseState
 
@@ -547,6 +546,9 @@ def test_rel_sci_sigma_builder_agrees_with_sparse():
         )
         H_sparse[:, j] = [H_ket[bra.to_determinant()] for bra in dets]
 
+    np.testing.assert_allclose(
+        make_hamiltonian_matrix(dets, rules), H_rules, atol=1e-10, rtol=0
+    )
     assert np.allclose(H_sigma, H_rules, atol=1e-10)
     assert np.allclose(H_sparse, H_rules, atol=1e-10)
 

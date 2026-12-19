@@ -11,7 +11,7 @@ from forte2.lib.ci_helpers import (
 )
 from forte2.helpers.comparisons import approx
 from forte2.base_classes import RelCIBase
-from forte2.base_classes.params import DavidsonLiuParams, CIParams
+from forte2.params import DavidsonLiuParams, CIParams
 from forte2.helpers import logger
 from forte2.jkbuilder import SpinorbitalIntegrals
 from .ci_utils import validate_single_state_rdm
@@ -55,11 +55,12 @@ class _RelCISingleStateSolver(_CISingleStateSolver):
             _nactel >= 0
         ), f"Number of active electrons {_nactel} must be non-negative."
         # all active electrons live in the alpha (spinor) string; nb = 0
+        # Two-component CI doesn't use point-group symmetry, so every spinor has irrep 0.
         return CIStrings(
             _nactel,
             0,
-            self.state.symmetry,
-            self.active_orbsym,
+            0,
+            [[0] * len(space) for space in self.active_orbsym],
             self.state.gas_min,
             self.state.gas_max,
         )

@@ -31,6 +31,10 @@ RelCISigmaBuilder::RelCISigmaBuilder(const CIStrings& lists, double E, np_matrix
     if (lists.nb() != 0)
         throw std::runtime_error("RelCISigmaBuilder requires nb == 0 (two-component CI treats all "
                                  "electrons as alpha spinors).");
+    // Two-component CI doesn't use point-group symmetry.
+    if (lists.nirrep() != 1)
+        throw std::runtime_error("RelCISigmaBuilder requires C1 strings (every orbital irrep and "
+                                 "the target irrep must be 0).");
 
     // Find the size of the largest symmetry block
     size_t max_size = 0;

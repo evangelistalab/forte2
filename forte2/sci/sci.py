@@ -13,13 +13,14 @@ from forte2.state import State, MOSpace
 from forte2.helpers.comparisons import approx
 from forte2.helpers.davidsonliu import DavidsonLiuSolver
 from forte2.base_classes import CIBase
-from forte2.base_classes.params import SelectedCIParams, DavidsonLiuParams
+from forte2.params import SelectedCIParams, DavidsonLiuParams
 from forte2.helpers import logger
 from forte2.jkbuilder import RestrictedMOIntegrals
 from forte2.ci.ci_utils import (
     pretty_print_ci_summary,
     validate_single_state_rdm,
     make_cumulant_from_rdms,
+    unpack_sd_rdm,
 )
 
 
@@ -453,6 +454,11 @@ class _SelectedCISingleStateSolver:
         )
         # Diagonalize the Hamiltonian to get the initial guess coefficients
         evals, evecs = np.linalg.eigh(Hguess)
+        if self.sci_params.energy_shift is not None:
+            # take the eigenvectors nearest the shift rather than the lowest
+            order = np.argsort(np.abs(evals - self.sci_params.energy_shift))
+            evals = evals[order]
+            evecs = evecs[:, order]
         c = (
             S2sub @ evecs[:, : self.nroot].copy()
             if self.sci_params.do_spin_penalty
@@ -771,6 +777,7 @@ class _SelectedCISingleStateSolver:
         *,
         order: Literal[1, 2],
         spin_type: Literal["sd", "sf"],
+        packed: bool = True,
     ):
         """
         Make the RDM of the given order and representation for two CI roots.
@@ -786,6 +793,9 @@ class _SelectedCISingleStateSolver:
         spin_type : str
             "sd" (spin-dependent) or "sf" (spin-free). The aliases "spin_dependent",
             "spin-dependent", "spin_free", and "spin-free" are also accepted.
+        packed : bool, optional, default=True
+            For spin_type=sd, if True, the same-spin index pairs are packed (see
+            ``pack_sd_rdm``); if False, every block is a full tensor.
 
         Returns
         -------
@@ -810,11 +820,12 @@ class _SelectedCISingleStateSolver:
                 return helper.a_1rdm(left_root, right_root), helper.b_1rdm(
                     left_root, right_root
                 )
-            return (
+            rdms = (
                 helper.aa_2rdm(left_root, right_root),
                 helper.ab_2rdm(left_root, right_root),
                 helper.bb_2rdm(left_root, right_root),
             )
+            return rdms if packed else unpack_sd_rdm(rdms, self.norb)
         # spin_type == "sf"
         if order == 1:
             return helper.sf_1rdm(left_root, right_root)
@@ -1079,6 +1090,7 @@ class SelectedCISolver(CIBase):
         *,
         order: Literal[1, 2],
         spin_type: Literal["sd", "sf"],
+        packed: bool = True,
     ):
         """
         Make the RDM of the given order and representation for two absolute CI roots.
@@ -1095,6 +1107,9 @@ class SelectedCISolver(CIBase):
         spin_type : str
             "sd" (spin-dependent) or "sf" (spin-free). The aliases "spin_dependent",
             "spin-dependent", "spin_free", and "spin-free" are also accepted.
+        packed : bool, optional, default=True
+            For spin_type=sd, if True, the same-spin index pairs are packed (see
+            ``pack_sd_rdm``); if False, every block is a full tensor.
 
         Returns
         -------
@@ -1119,6 +1134,7 @@ class SelectedCISolver(CIBase):
                 right_root_in_state,
                 order=order,
                 spin_type=spin_type,
+                packed=packed,
             )
         # Cross-state: the validator above only lets this fall through when order == 1.
         left_helper = self.sub_solvers[left_state].sci_helper

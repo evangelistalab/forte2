@@ -1,8 +1,7 @@
 import numpy as np
 import pytest
 
-from forte2 import CI, CISolver, GHF, RelCISolver, RHF, State, System
-from forte2.base_classes import X2CParams
+from forte2 import CI, CISolver, GHF, RelCISolver, RHF, State, System, X2CParams
 from forte2.helpers import random_unitary
 from forte2.helpers.comparisons import approx, is_diagonal_matrix
 from forte2.orbitals import NaturalOrbitals

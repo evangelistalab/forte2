@@ -1,7 +1,9 @@
 #include <algorithm>
-#include <numeric>
-#include <cmath>
+#include <bit>
 #include <iostream>
+#include <numeric>
+#include <stdexcept>
+#include <string>
 
 #include "helpers/printing.hpp"
 
@@ -33,6 +35,10 @@ CIStrings::CIStrings(size_t na, size_t nb, int symmetry,
 
 void CIStrings::startup() {
     // sanity checks
+    if (orbital_symmetry_.size() > max_active_spaces) {
+        throw std::invalid_argument("CIStrings: At most " + std::to_string(max_active_spaces) +
+                                    " GAS spaces are supported.");
+    }
     if ((gas_min_.size() > orbital_symmetry_.size()) or
         gas_max_.size() > orbital_symmetry_.size()) {
         throw std::invalid_argument(
@@ -42,25 +48,34 @@ void CIStrings::startup() {
             std::to_string(orbital_symmetry_.size()) + ")");
     }
 
-    // set the number of GAS spaces and the number of correlated MOs
-    ngas_spaces_ = orbital_symmetry_.size();
-    nirrep_ = 1;
-    {
-        norb_ = 0;
-        for (const auto& space : orbital_symmetry_) {
-            const auto space_size = space.size();
+    if (symmetry_ < 0) {
+        throw std::invalid_argument("CIStrings: The target irrep must be non-negative.");
+    }
 
-            gas_size_.push_back(space_size);
-
-            std::vector<size_t> gasn_mos(space_size);
-            std::iota(gasn_mos.begin(), gasn_mos.end(), norb_);
-            gas_mos_.push_back(gasn_mos);
-
-            for (const auto& s : space) {
-                nirrep_ = std::max(nirrep_, static_cast<size_t>(std::abs(s + 1)));
+    // Set up the orbital indices of each GAS.
+    int max_irrep = symmetry_;
+    norb_ = 0;
+    for (const auto& space : orbital_symmetry_) {
+        const auto space_size = space.size();
+        for (const auto s : space) {
+            if (s < 0) {
+                throw std::invalid_argument("CIStrings: Orbital irreps must be non-negative.");
             }
-            norb_ += space_size;
+            max_irrep = std::max(max_irrep, s);
         }
+
+        gas_size_.push_back(space_size);
+        auto& gasn_mos = gas_mos_.emplace_back(space_size);
+        std::iota(gasn_mos.begin(), gasn_mos.end(), norb_);
+        norb_ += space_size;
+    }
+    // Irrep products are XORs, so no string irrep reaches the next power of two.
+    nirrep_ = static_cast<int>(std::bit_ceil(static_cast<unsigned>(max_irrep) + 1));
+
+    // Treat an omitted GAS list as one empty active space.
+    if (gas_size_.empty()) {
+        gas_size_.push_back(0);
+        gas_mos_.emplace_back();
     }
     if (norb_ > String::size()) {
         throw std::invalid_argument("CIStrings: " + std::to_string(norb_) +
@@ -79,7 +94,7 @@ void CIStrings::startup() {
     // Initialize the string class object. The string class is a combination of the irrep and GAS
     // occupation.
     string_class_ =
-        std::make_shared<StringClass>(symmetry_, orbital_symmetry_, gas_alpha_occupations_,
+        std::make_shared<StringClass>(symmetry_, nirrep_, orbital_symmetry_, gas_alpha_occupations_,
                                       gas_beta_occupations_, gas_occupations_);
 
     // Build the string lists that satisfy the GAS constraints and the corresponding addressers

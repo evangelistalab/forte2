@@ -168,6 +168,13 @@ class RelCISigmaBuilder {
 
     std::tuple<std::span<std::complex<double>>, std::span<std::complex<double>>, size_t>
     get_Kblock_spans(size_t nrows, size_t ncols) const;
+
+    /// Accumulate a packed spinor RDM rdm_data[nrows x nrows] by contracting over hole strings.
+    template <typename GetHoleList, typename OrbitalIndex>
+    void contract_spinor_rdm(np_vector_complex C_left, np_vector_complex C_right,
+                             std::complex<double>* rdm_data, size_t nrows,
+                             const StringAddress& holes, GetHoleList get_hole_list,
+                             OrbitalIndex orbital_index) const;
 };
 
 [[nodiscard]] std::span<std::complex<double>> gather_block(std::span<std::complex<double>> source,

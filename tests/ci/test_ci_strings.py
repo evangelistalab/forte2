@@ -1,6 +1,13 @@
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+
 import pytest
 from forte2 import MOSpace, State
 from forte2.lib.ci_helpers import CIStrings
+from forte2.lib.det import Determinant
 
 
 def test_ci_strings_input():
@@ -17,6 +24,55 @@ def test_ci_strings_input():
     # wrong type (list instead of list[list]) for orbital_symmetry
     with pytest.raises(TypeError):
         ci_strings = CIStrings(1, 1, 0, [0], [], [])
+
+    with pytest.raises(ValueError, match="Orbital irreps must be non-negative"):
+        CIStrings(1, 0, 0, [[-1]], [], [])
+
+    with pytest.raises(ValueError, match="target irrep must be non-negative"):
+        CIStrings(1, 0, -1, [[0]], [], [])
+
+    assert CIStrings(1, 0, 0, [[0]] * 6, [], []).ndet == 6
+    with pytest.raises(ValueError, match="At most 6 GAS spaces"):
+        CIStrings(1, 0, 0, [[0]] * 7, [], [])
+
+
+def test_ci_strings_empty_gas_spaces():
+    for orbital_symmetry in ([], [[]], [[], []]):
+        nspaces = max(1, len(orbital_symmetry))
+        vacuum = CIStrings(0, 0, 0, orbital_symmetry, [], [])
+        assert vacuum.ngas_spaces == nspaces
+        assert vacuum.gas_size == [0] * nspaces
+        assert vacuum.gas_alpha_occupations == [[0] * 6]
+        assert vacuum.gas_beta_occupations == [[0] * 6]
+        assert vacuum.gas_occupations == [(0, 0)]
+        assert list(vacuum.make_determinants()) == [Determinant.zero()]
+        assert CIStrings(1, 0, 0, orbital_symmetry, [], []).ndet == 0
+
+    # An empty GAS keeps its slot, so later bounds apply to the right space.
+    for empty_slot in range(3):
+        orbital_symmetry = [[0], [0]]
+        orbital_symmetry.insert(empty_slot, [])
+        ci_strings = CIStrings(1, 1, 0, orbital_symmetry, [], [])
+        assert ci_strings.ngas_spaces == 3
+        assert ci_strings.gas_size == [len(space) for space in orbital_symmetry]
+        assert set(ci_strings.make_determinants()) == {
+            Determinant(occupation) for occupation in ("20", "02", "ab", "ba")
+        }
+
+    after_empty = CIStrings(1, 1, 0, [[0], [], [0]], [0, 0, 2], [0, 0, 2])
+    assert list(after_empty.make_determinants()) == [Determinant("02")]
+    assert CIStrings(1, 1, 0, [[0], []], [0, 1], []).ndet == 0
+
+
+def test_ci_strings_target_irrep():
+    # The product of orbital irreps 1 and 2 is irrep 3, which no single orbital carries.
+    for na, nb, expected in ((1, 1, ("ab", "ba")), (2, 0, ("aa",))):
+        ci_strings = CIStrings(na, nb, 3, [[1], [2]], [], [])
+        assert set(ci_strings.make_determinants()) == {
+            Determinant(det) for det in expected
+        }
+
+    assert CIStrings(1, 0, 3, [[0]], [], []).ndet == 0
 
 
 def test_ci_strings_singlet():
