@@ -1,22 +1,28 @@
+import itertools
+
 import numpy as np
 import pytest
 
 from forte2 import (
     CI,
+    CISolver,
     GHF,
     MCOptimizer,
     MOSpace,
+    RHF,
     RelCISolver,
     SpinorUpcaster,
+    State,
     System,
     X2CParams,
     SelectedCIParams,
 )
-from forte2 import CI
 from forte2.sci import RelSelectedCISolver
 from forte2.helpers.comparisons import approx
-from forte2.lib.det import Determinant
+from forte2.lib import rdms, sparse_ops
+from forte2.lib.det import SpinorDeterminant, RelSlaterRules, make_hamiltonian_matrix
 from forte2.lib.ci_helpers import RelSelectedCIHelper
+from forte2.lib.sparse_ops import SparseState
 
 from rdm_debug_utils import make_so_1rdm_debug, make_so_2rdm_debug
 
@@ -74,7 +80,7 @@ def test_rel_sci_pinned_only_guess():
                 var_threshold=1e-12,
                 pt2_threshold=0.0,
                 guess_dets=[],
-                pinned_guess_dets=[Determinant("aa00")],
+                pinned_guess_dets=[SpinorDeterminant("1100")],
             ),
         )
     )(conv)
@@ -444,3 +450,144 @@ def test_rel_sci_pt2_split_is_independent_of_var_threshold():
     for var_threshold in (1e-3, 1e-4, 1e-5, 1e-7, 0.0):
         var, pt = probe(var_threshold)
         assert var + pt == approx(ref_pt)
+
+
+def test_rel_sci_beyond_64_spinors_agrees_with_nonrel_ci():
+    system = System(
+        xyz="He 0.0 0.0 0.0\nH 0.0 0.0 1.5",
+        basis_set={"He": "cc-pvqz", "H": "cc-pvdz"},
+        auxiliary_basis_set="def2-universal-jkfit",
+        unit="bohr",
+    )
+
+    nmo = system.nbf
+    nspinor = 2 * nmo
+    assert nspinor > 64
+
+    rhf = RHF(charge=1, e_tol=1e-12)(system)
+    ci_solver = CISolver(State(nel=2, multiplicity=1, ms=0.0), active_orbitals=nmo)
+    ci = CI(ci_solver=ci_solver)(rhf)
+    ci.run()
+
+    ghf = GHF(charge=1, e_tol=1e-12)(system)
+    sci_solver = RelSelectedCISolver(
+        nel=2,
+        active_orbitals=nspinor,
+        sci_params=SelectedCIParams(var_threshold=0.0, pt2_threshold=0.0),
+    )
+    sci = CI(sci_solver)(ghf)
+    sci.run()
+
+    solver = sci_solver.sub_solvers[0]
+    assert any(d.get(p) for d in solver.dets for p in range(64, nspinor))
+    assert sci.E_ci[0] == approx(ci.E_ci[0])
+
+
+@pytest.mark.slow
+def test_rel_sci_sigma_builder_agrees_with_sparse():
+    system = System(
+        xyz="He 0.0 0.0 0.0\nH 0.0 0.0 1.5",
+        basis_set={"He": "cc-pvqz", "H": "cc-pvdz"},
+        auxiliary_basis_set="def2-universal-jkfit",
+        unit="bohr",
+    )
+
+    nmo = system.nbf
+    nspinor = 2 * nmo
+    assert nspinor == 70
+
+    rhf = RHF(charge=1, e_tol=1e-12)(system)
+    ci_solver = CISolver(State(nel=2, multiplicity=1, ms=0.0), active_orbitals=nmo)
+    ci = CI(ci_solver=ci_solver)(rhf)
+    ci.run()
+
+    ghf = GHF(charge=1, e_tol=1e-12)(system)
+    sci_solver = RelSelectedCISolver(
+        nel=2,
+        active_orbitals=nspinor,
+        sci_params=SelectedCIParams(var_threshold=0.0, pt2_threshold=0.0),
+    )
+    sci = CI(sci_solver)(ghf)
+    sci.run()
+
+    # arbitrary set of determinants with occupations beyond the 64th spinor
+    dets = []
+    for occupied in itertools.combinations([0, 1, 2, 31, 63, 67], 3):
+        d = SpinorDeterminant.zero()
+        for i in occupied:
+            d.set(i, True)
+        dets.append(d)
+    ndet = len(dets)
+
+    ints = sci_solver.sub_solvers[0].ints
+    E = ints.E
+    H = ints.H
+    V = ints.V
+
+    helper = RelSelectedCIHelper(
+        nspinor, dets, np.eye(ndet, 1, dtype=complex), E, H, V, 0
+    )
+    H_sigma = np.zeros((ndet, ndet), dtype=complex)
+    for j in range(ndet):
+        basis = np.zeros(ndet, dtype=complex)
+        basis[j] = 1.0
+        sigma = np.zeros(ndet, dtype=complex)
+        helper.Hamiltonian(basis, sigma)
+        H_sigma[:, j] = sigma
+
+    rules = RelSlaterRules(nspinor, E, H, V)
+    H_rules = np.array([[rules.slater_rules(bra, ket) for ket in dets] for bra in dets])
+
+    ham = sparse_ops.sparse_operator_hamiltonian(E, H, V, 1e-14)
+    H_sparse = np.zeros((ndet, ndet), dtype=complex)
+    for j, ket in enumerate(dets):
+        H_ket = sparse_ops.apply_op(
+            ham, SparseState({ket.to_determinant(): 1.0}), screen_thresh=1e-14
+        )
+        H_sparse[:, j] = [H_ket[bra.to_determinant()] for bra in dets]
+
+    np.testing.assert_allclose(
+        make_hamiltonian_matrix(dets, rules), H_rules, atol=1e-10, rtol=0
+    )
+    assert np.allclose(H_sigma, H_rules, atol=1e-10)
+    assert np.allclose(H_sparse, H_rules, atol=1e-10)
+
+
+@pytest.mark.slow
+def test_rel_sci_reference_rdms_beyond_64_spinors():
+    """Compare selected CI and SparseState RDMs across the 64-bit word boundary."""
+    # A selection threshold cannot guarantee that spinors 64 and 65 are occupied.
+    nspinor = 66
+    dets = []
+    for occupied in [(0, 1), (0, 64), (63, 65), (64, 65)]:
+        det = SpinorDeterminant.zero()
+        for p in occupied:
+            det.set(p, True)
+        dets.append(det)
+    coeffs = np.array([[0.5], [0.5j], [0.5], [-0.5j]])
+
+    # The helper requires integrals, but the RDMs depend only on the CI vector.
+    helper = RelSelectedCIHelper(
+        nspinor,
+        dets,
+        coeffs,
+        0.0,
+        np.zeros((nspinor, nspinor), dtype=complex),
+        np.zeros((nspinor,) * 4, dtype=complex),
+        0,
+    )
+    rdm1 = helper.so_1rdm(0, 0)
+    rdm2 = helper.so_2rdm(0, 0)
+    del helper  # Release the integrals before allocating the reference 2-RDM.
+
+    # Check the phase of a single and a double excitation across the boundary.
+    assert rdm1[63, 64] == pytest.approx(-0.25j, abs=1e-12)
+    assert rdm2[64, 65, 0, 1] == pytest.approx(0.25j, abs=1e-12)
+
+    state = SparseState({d.to_determinant(): c for d, c in zip(dets, coeffs[:, 0])})
+    np.testing.assert_allclose(
+        rdm1, rdms.compute_1rdm_2c(state, state, nspinor), atol=1e-12, rtol=0
+    )
+    np.testing.assert_allclose(
+        rdm2, rdms.compute_2rdm_2c(state, state, nspinor), atol=1e-12, rtol=0
+    )

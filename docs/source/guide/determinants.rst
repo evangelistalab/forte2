@@ -111,25 +111,30 @@ This example places two electrons in orbitals 3 and 4, with orbitals 0 and 1 dou
 Spinor determinants
 -------------------
 
-A determinant of two-component spinors is an all-alpha determinant: the alpha string stores the occupied spinors, and the beta string is empty.
-A ``Determinant`` therefore holds up to 64 spinors.
-
-To generate spinor determinants, set the number of alpha electrons to the number of electrons and the number of beta electrons to 0:
+A ``SpinorDeterminant`` stores up to 128 spinors, one per bit.
+In the occupation string, character ``p`` is ``1`` if spinor ``p`` is occupied and ``0`` otherwise.
+Use this type for ``RelSlaterRules`` and for the initial and pinned guesses of ``RelSelectedCISolver``.
 
 .. code-block:: python
 
-    from forte2.lib.det import Determinant, hilbert_space
+    from forte2.lib.det import SpinorDeterminant
+
+    d = SpinorDeterminant("1101")
+    d.set(64, True)
+    print(d.count())  # 4
+
+``RelCISolver`` still uses ``CIStrings``, which supports up to 64 spinors.
+To enumerate spinor determinants within this limit, set ``nb=0`` and call ``make_spinor_determinants()``.
+
+.. code-block:: python
+
     from forte2.lib.ci_helpers import CIStrings
-
-    print(Determinant("aa0a").count_beta())  # 0
-
-    dets = hilbert_space(nmo=4, na=3, nb=0)
 
     ci_strings = CIStrings(
         na=3, nb=0, symmetry=0, orbital_symmetry=[[0] * 4], gas_min=[], gas_max=[]
     )
-    print([d.str(4) for d in ci_strings.make_determinants()])
-    # ['|0aaa>', '|a0aa>', '|aa0a>', '|aaa0>']
+    print([d.str(4) for d in ci_strings.make_spinor_determinants()])
+    # ['|0111>', '|1011>', '|1101>', '|1110>']
 
 Build determinant matrices
 --------------------------
@@ -216,12 +221,12 @@ This example uses one electron in two spinors:
 .. code-block:: python
 
     import numpy as np
-    from forte2.lib.det import RelSlaterRules, hilbert_space, make_hamiltonian_matrix
+    from forte2.lib.det import RelSlaterRules, SpinorDeterminant, make_hamiltonian_matrix
 
     h = np.array([[0.2, 0.1j], [-0.1j, 0.5]])
     v = np.zeros((2, 2, 2, 2), dtype=complex)
     rules = RelSlaterRules(2, 0.0, h, v)
-    dets = hilbert_space(nmo=2, na=1, nb=0)
+    dets = [SpinorDeterminant("10"), SpinorDeterminant("01")]
 
     hamiltonian = make_hamiltonian_matrix(dets, rules)
     print(np.linalg.eigvalsh(hamiltonian))
