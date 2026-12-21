@@ -66,27 +66,49 @@ def test_rel_sci_h2():
 
 
 def test_rel_sci_pinned_only_guess():
-    """Relativistic selected CI must support an initial guess built purely from pinned_guess_dets
-    (test_sci_pinned_only_guess's counterpart): _initial_guess previously left
-    guess_hdiag/nguess_dets unbound when guess_dets was empty."""
+    """Relativistic selected CI must support an initial guess built purely from
+    pinned_guess_dets (test_sci_pinned_only_guess's counterpart): _initial_guess previously
+    left guess_hdiag/nguess_dets unbound when guess_dets was empty."""
     conv = _h2_ghf_upcast()
 
     sci = CI(
         RelSelectedCISolver(
             nel=2,
             active_orbitals=4,
+            guess_dets=[],
+            pinned_guess_dets=[SpinorDeterminant("1100")],
             sci_params=SelectedCIParams(
                 selection_algorithm="hbci",
                 var_threshold=1e-12,
                 pt2_threshold=0.0,
-                guess_dets=[],
-                pinned_guess_dets=[SpinorDeterminant("1100")],
             ),
         )
     )(conv)
     sci.run()
 
     assert sci.E_ci[0] == approx(-1.096071975854)
+
+
+def test_rel_sci_guess_crosses_spinor_word_boundary():
+    """Count both words when checking a guess against the active space."""
+    from forte2.sci.rel_sci import _RelSelectedCISingleStateSolver
+
+    det = SpinorDeterminant.zero()
+    det.set(0, True)
+    det.set(64, True)
+    worker = _RelSelectedCISingleStateSolver(
+        mo_space=MOSpace(nmo=65, active_orbitals=list(range(65))),
+        state=State(nel=2, multiplicity=1, ms=0.0),
+        ci_vector_guess=[(0, {det: 1.0j})],
+    )
+    assert worker._initial_determinants(slater_rules=None) == [det]
+
+    outside = SpinorDeterminant.zero()
+    outside.set(0, True)
+    outside.set(65, True)
+    worker.ci_vector_guess = [(0, {outside: 1.0j})]
+    with pytest.raises(ValueError, match="beyond the 65 active"):
+        worker._initial_determinants(slater_rules=None)
 
 
 def test_rel_sci_h2_exact():
