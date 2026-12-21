@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 import time
 
 import numpy as np
-from numpy.linalg import eigh, qr, norm
+from numpy.linalg import eigh, norm, svd
 
 from forte2.helpers import logger
 from forte2.helpers.table import AsciiTable
@@ -63,6 +63,10 @@ class DavidsonLiuSolver:
             )
         if self.nroot <= 0:
             raise ValueError("Davidson-Liu solver called with zero roots.")
+        if self.nroot > self.size:
+            raise ValueError("Number of roots exceeds the dimension of the space.")
+        if self.maxiter < 1:
+            raise ValueError("Davidson-Liu requires at least one iteration.")
 
         assert np.issubdtype(self.dtype, np.floating) or np.issubdtype(
             self.dtype, np.complexfloating
@@ -79,9 +83,6 @@ class DavidsonLiuSolver:
         self.sigma = np.zeros(
             (self.size, self.max_subspace_size), dtype=self.dtype
         )  # H·basis
-        self.r = np.zeros(
-            (self.size, self.max_subspace_size), dtype=self.dtype
-        )  # residuals
         self.h_diag = None  # matrix diagonal, shape (self.size,)
 
         ## subspace Hamiltonian and eigenpairs
@@ -89,7 +90,6 @@ class DavidsonLiuSolver:
             (self.max_subspace_size, self.max_subspace_size), dtype=self.dtype
         )
         # eigenpairs of G
-        self.alpha = np.zeros_like(self.G)
         self.lam = np.zeros(self.max_subspace_size, dtype=self.dtype)
         self.lam_old = np.zeros_like(self.lam)
 
@@ -113,6 +113,7 @@ class DavidsonLiuSolver:
         ## function to build sigma block
         self._build_sigma = None
         self._executed = False
+        self._proj_out = np.empty((0, 0), dtype=self.dtype)
 
         ## random number generator
         self._rng = np.random.default_rng()
@@ -155,39 +156,65 @@ class DavidsonLiuSolver:
 
     def add_project_out(self, project_out):
         """
-        Add vectors to project out during the solve.
+        Set the vectors to project out during the solve. An empty list clears the projection.
 
         Parameters
         ----------
         project_out: list of arrays
-            Each array should have the same dtype and shape, but can have lengths less than or equal to `size`.
-            The vectors will be orthogonalized and stored as rows for projection during the solve.
-            If the lengths are less than `size`, they will be considered to be zero-padded to `size` during projection.
+            Vectors to exclude, each of length at most ``size``. Shorter vectors
+            are padded with zeros. Only independent directions are removed.
         """
-        if len(project_out) == 0:
-            return
-        for v in project_out:
-            if len(v) > self.size:
+        width = max(map(len, project_out), default=0)
+        if width > self.size:
+            raise ValueError(
+                f"Each project_out vector must have length at most {self.size}, but got {width}"
+            )
+        # Keep only the supported prefix, even for a very large CI space.
+        A = np.zeros((width, len(project_out)), dtype=self.dtype)
+        for j, v in enumerate(project_out):
+            if np.iscomplexobj(v) and not np.iscomplexobj(A):
                 raise ValueError(
-                    f"Each project_out vector must have length at most {self.size}, but got {len(v)}"
+                    "Complex project_out vectors require a complex solver."
                 )
-        # orthogonalize and store the project_out vectors as rows for easier projection later
-        A = np.stack(project_out, axis=1)  # shape (size, n_proj)
-        # orthogonalize via QR
-        Q, _ = qr(A, mode="reduced")
-        self._proj_out = np.ascontiguousarray(Q.T)  # shape (n_proj, size)
+            A[: len(v), j] = v
+
+        # Reduced QR completes a dependent set with arbitrary extra directions.
+        # Scale each column separately so its magnitude cannot determine rank.
+        scales = np.max(np.abs(A), axis=0, initial=0)
+        np.divide(A, scales, out=A, where=scales != 0)
+        U, s, _ = svd(A, full_matrices=False)
+        tol = s.max(initial=0) * max(A.shape) * np.finfo(s.dtype).eps
+        rank = np.count_nonzero(s > tol)
+        if self.size - rank < self.nroot:
+            raise ValueError(
+                "Too few independent directions remain for the requested roots."
+            )
+        self._proj_out = np.ascontiguousarray(U[:, :rank].T)
+        if self._executed:
+            # A previous Ritz vector need not belong to the new allowed space.
+            self._guesses = self.b[:, : self.nroot].copy()
+            self._executed = False
 
     def do_project_out(self, A):
-        if not hasattr(self, "_proj_out"):
-            return
         proj_size = self._proj_out.shape[1]
         for u in self._proj_out:
-            # u shape (size,)
             # A -> (1 - u u.H) A
-            v = u.conj() @ A[:proj_size]
+            v = self._overlap(u, A[:proj_size])
             A[:proj_size] -= u[:, np.newaxis] * v
 
+    def _projected_sigma(self, basis, out):
+        """Apply the Hamiltonian in the allowed subspace."""
+        self._build_sigma(basis, out)
+        self.do_project_out(out)
+
     def solve(self):
+        """
+        Return eigenvalues and column eigenvectors, reusing prior roots as guesses.
+
+        Check ``converged`` before using the result. All roots must satisfy the
+        absolute residual tolerance in the allowed space, even for a full basis.
+        Later solves leave previously returned arrays unchanged.
+        """
 
         self._print_information()
 
@@ -201,10 +228,8 @@ class DavidsonLiuSolver:
             # 1. setup guesses, filling with random vectors up to nroot
             self.basis_size = 0
             if hasattr(self, "_guesses"):
-                G = self._guesses
-                self.do_project_out(G)
                 self.basis_size = self.add_rows_and_orthonormalize(
-                    self.b[:, :0], G, self.b
+                    self.b[:, :0], self._guesses, self.b
                 )
             if self.basis_size < self.nroot:
                 self._add_random_vectors(self.nroot - self.basis_size)
@@ -216,6 +241,7 @@ class DavidsonLiuSolver:
 
         self.iter = 0
         self.converged = False
+        dimension = self.size - len(self._proj_out)
 
         table = AsciiTable(
             columns=["Iter", "⟨E⟩", "max(ΔE)", "max(r)", "basis", "time (s)", "note"],
@@ -239,9 +265,7 @@ class DavidsonLiuSolver:
             if m_new > 0:
                 Bblock = self.b[:, self.sigma_size : self.basis_size]
                 Sblock = self.sigma[:, self.sigma_size : self.basis_size]
-                self._build_sigma(Bblock, Sblock)
-                # project out undesirable directions in the sigma vectors, if provided
-                self.do_project_out(Sblock)
+                self._projected_sigma(Bblock, Sblock)
                 self._update_subspace_hamiltonian(self.sigma_size, self.basis_size)
                 self.sigma_size = self.basis_size
 
@@ -257,7 +281,6 @@ class DavidsonLiuSolver:
                 alpha = alpha[:, idx]
 
             self.lam[: self.basis_size] = lam
-            self.alpha[: self.basis_size, : self.basis_size] = alpha
 
             # 4. residuals for first nroot
             ar = alpha[:, : self.nroot]  # (basis_size, nroot)
@@ -268,7 +291,7 @@ class DavidsonLiuSolver:
             Salpha = Sblk @ ar  # (size, nroot)
             R = Salpha - Balpha * lamr[np.newaxis, :]
             rnorms = norm(R, axis=0)
-            if hasattr(self, "_proj_out"):
+            if len(self._proj_out):
                 rproj = R.copy()
                 self.do_project_out(rproj)
                 rproj_norms = norm(rproj, axis=0)
@@ -276,53 +299,46 @@ class DavidsonLiuSolver:
             else:
                 r_delta = None
 
-            # precondition
-            denom = lamr[np.newaxis, :] - self.h_diag[:, np.newaxis]
-            mask = np.abs(denom) > self.preconditioner_denom_threshold
-            # vectorize division only where denom is not too small, setting others to 0
-            R[~mask] = 0.0
-            np.divide(R, denom, out=R, where=mask)
-            self.r[:, : self.nroot] = R
-
             # norms & convergence
             avg_e = lamr.mean()
             max_de = np.max(np.abs(lamr - self.lam_old[: self.nroot]))
             max_r = rnorms.max()
 
-            conv_e = max_de < self.e_tol
-            conv_r = max_r < self.r_tol
-            if (conv_e and conv_r) or (self.basis_size == self.size):
-                self.converged = True
-                break
+            # A full basis removes the need for an energy comparison. Always
+            # check the returned vectors with a fresh H action, since rotating
+            # stored sigma vectors through restarts can accumulate roundoff.
+            full = self.basis_size == dimension
+            if full or (max_de < self.e_tol and max_r < self.r_tol):
+                self._projected_sigma(Balpha, Salpha)
+                R = Salpha - Balpha * lamr
+                max_r = norm(R, axis=0).max()
+                self.converged = bool(max_r < self.r_tol)
+                if not self.converged:
+                    logger.log(
+                        f"Recomputed maximum residual {max_r:.4e} exceeds tolerance {self.r_tol:.4e}.",
+                        self.log_level,
+                    )
+                if self.converged or full:
+                    break
             if self.iter == self.maxiter - 1:
                 break
             self.lam_old[: self.nroot] = lamr
+
+            # Precondition only the residuals needed for expansion.
+            denom = lamr - self.h_diag[:, np.newaxis]
+            mask = np.abs(denom) > self.preconditioner_denom_threshold
+            R[~mask] = 0.0
+            np.divide(R, denom, out=R, where=mask)
 
             # 5. collapse if we cannot add more vectors
             if self.basis_size + self.nroot > self.max_subspace_size:
                 self._collapse(alpha)
 
-            # 6. add correction vectors
-            # 6a. orthogonalize residuals against current basis
-            R0 = self.r[:, : self.nroot]
-            # subtract projection onto existing basis
-            R0 -= Bblk @ (Bblk.T.conj() @ R0)
-
-            # 6b. project out undesirable vectors if provided
-            self.do_project_out(R0)
-
-            # write back the cleaned residuals
-            self.r[:, : self.nroot] = R0
-
-            to_add = min(self.nroot, self.max_subspace_size - self.basis_size)
-            if to_add == 0:
-                self.converged = True
-                break
-
-            # attempt to add new basis vectors from R0
+            # 6. Orthogonalize only against the active basis after collapse.
+            to_add = min(self.nroot, dimension - self.basis_size)
             added = self.add_rows_and_orthonormalize(
                 self.b[:, : self.basis_size],
-                R0[:, :to_add],
+                R[:, :to_add],
                 self.b[:, self.basis_size :],
             )
             self.basis_size += added
@@ -348,17 +364,12 @@ class DavidsonLiuSolver:
 
         logger.log(table.footer(), self.log_level)
 
-        # compute final eigenpairs
-        lamr = self.lam[: self.nroot]
-        evecs = (
-            self.b[:, : self.basis_size] @ self.alpha[: self.basis_size, : self.nroot]
-        )
-
+        # Save a private restart basis. Later solves overwrite self.lam in place.
         self.basis_size = self.nroot
-        self.b[:, : self.nroot] = evecs
+        self.b[:, : self.nroot] = Balpha
         self.sigma_size = 0
         self._executed = True
-        return lamr, evecs
+        return self.lam[: self.nroot].copy(), Balpha
 
     def _update_subspace_hamiltonian(self, start, end):
         """
@@ -417,7 +428,6 @@ class DavidsonLiuSolver:
             )
         else:
             temp = self._rng.uniform(-1.0, 1.0, size=(self.size, n))
-        self.do_project_out(temp)
         added = self.add_rows_and_orthonormalize(
             self.b[:, : self.basis_size], temp, self.b[:, self.basis_size :]
         )
@@ -457,7 +467,9 @@ class DavidsonLiuSolver:
         and any already accepted vectors in A_new (columns). Returns (success, v),
         where v is normalized if success is True.
         """
-        bases = [A for A in (A_existing, A_new) if A.shape[1] > 0]
+        # Work on the candidate copy. Projecting after normalization also
+        # prevents roundoff in a fully excluded guess becoming a unit vector.
+        bases = [A for A in (self._proj_out.T, A_existing, A_new) if A.shape[1] > 0]
         max_cycles = 10
 
         # vector discarding is decided based on orthonormality instead of size
@@ -469,7 +481,7 @@ class DavidsonLiuSolver:
 
         for cycle in range(max_cycles):
             for A in bases:
-                v -= A @ self._overlap(A, v)
+                v[: len(A)] -= A @ self._overlap(A, v[: len(A)])
 
             # compute norm and discard if too small
             normv = np.sqrt(self._overlap(v, v).real)
@@ -481,7 +493,8 @@ class DavidsonLiuSolver:
 
             # check normalization and orthogonality
             max_overlap = max(
-                (np.abs(self._overlap(A, v)).max() for A in bases), default=0.0
+                (np.abs(self._overlap(A, v[: len(A)])).max() for A in bases),
+                default=0.0,
             )
             norm_error = abs(self._overlap(v, v) - 1.0)
             if (
@@ -500,7 +513,7 @@ class DavidsonLiuSolver:
         Check if the columns of b are orthonormal.
         """
         S = self._overlap(b, b)
-        if not np.allclose(S, np.eye(b.shape[1]), atol=1e-11):
+        if not np.allclose(S, np.eye(b.shape[1]), atol=1e-11, rtol=0):
             logger.log_warning(f"{msg}")
             logger.log_warning(
                 f"Largest deviation from orthonormality: {np.max(np.abs(S - np.eye(S.shape[0])))}"
