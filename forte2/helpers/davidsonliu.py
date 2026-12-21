@@ -5,9 +5,9 @@ import numpy as np
 from numpy.linalg import eigh, qr, norm
 
 from forte2.helpers import logger
-from forte2.helpers.linalg import orthonormalize_vector
+from forte2.helpers.linalg import block_overlap
 from forte2.helpers.table import AsciiTable
-from forte2.base_classes.params import DavidsonLiuParams
+from forte2.params import DavidsonLiuParams
 
 
 @dataclass
@@ -101,6 +101,9 @@ class DavidsonLiuSolver:
         self.schmidt_orthogonality_threshold = 1e-12
         # The threshold used in the Davidson preconditioner denominator to avoid division by small numbers
         self.preconditioner_denom_threshold = 1e-8
+        # Rows per block in basis inner products. Long BLAS accumulations
+        # lose accuracy when a few large entries dominate a long vector.
+        self.overlap_block_rows = 16384
 
         ## bookkeeping
         # size of the basis block
@@ -143,6 +146,8 @@ class DavidsonLiuSolver:
         ----------
         guesses: NDArray
             ``guesses.shape == (size, n_guess)``, with n_guess between 1 and subspace_size.
+            The solver discards linearly dependent guesses and adds random
+            vectors until the basis has at least ``nroot`` vectors.
         """
         G = np.asarray(guesses, self.dtype)
         if G.ndim != 2 or G.shape[0] != self.size:
@@ -194,28 +199,16 @@ class DavidsonLiuSolver:
             raise ValueError("Hamiltonian diagonal is not set.")
 
         if not self._executed:
-            # 1. setup guesses
-            if not hasattr(self, "_guesses"):
-                # random if no guesses
-                if np.issubdtype(self.dtype, np.complexfloating):
-                    # uniform distribution on unit disc around 0 in complex plane
-                    G = np.sqrt(
-                        self._rng.uniform(0, 1, size=(self.size, self.nroot))
-                    ) * np.exp(
-                        1j
-                        * self._rng.uniform(0, 2 * np.pi, size=(self.size, self.nroot))
-                    )
-                else:
-                    G = self._rng.uniform(-1, 1, size=(self.size, self.nroot))
-            else:
+            # 1. setup guesses, filling with random vectors up to nroot
+            self.basis_size = 0
+            if hasattr(self, "_guesses"):
                 G = self._guesses
-
-            self.do_project_out(G)
-
-            # orthonormalize via QR
-            Q, _ = qr(G, mode="reduced")
-            self.b[:, : Q.shape[1]] = Q
-            self.basis_size = Q.shape[1]
+                self.do_project_out(G)
+                self.basis_size = self.add_rows_and_orthonormalize(
+                    self.b[:, :0], G, self.b
+                )
+            if self.basis_size < self.nroot:
+                self._add_random_vectors(self.nroot - self.basis_size)
 
             self.lam_old[:] = 0.0
 
@@ -242,23 +235,21 @@ class DavidsonLiuSolver:
 
         for self.iter in range(self.maxiter):
             t0 = time.perf_counter()
-            # 2. compute new sigma block if needed
+            # 2. compute the sigma vectors and subspace Hamiltonian entries of new basis vectors
             m_new = self.basis_size - self.sigma_size
             if m_new > 0:
                 Bblock = self.b[:, self.sigma_size : self.basis_size]
                 Sblock = self.sigma[:, self.sigma_size : self.basis_size]
                 self._build_sigma(Bblock, Sblock)
-                # self.sigma[:, self.sigma_size : self.basis_size] = Sblock
+                # project out undesirable directions in the sigma vectors, if provided
+                self.do_project_out(Sblock)
+                self._update_subspace_hamiltonian(self.sigma_size, self.basis_size)
                 self.sigma_size = self.basis_size
 
-            # 3. form and diagonalize subspace Hamiltonian
+            # 3. diagonalize the subspace Hamiltonian
             Bblk = self.b[:, : self.basis_size]
             Sblk = self.sigma[:, : self.basis_size]
-            # 3b. project out undesirable directions in the sigma vectors, if provided
-            self.do_project_out(Sblk)
-            Gm = Bblk.T.conj() @ Sblk
-            Gm = 0.5 * (Gm + Gm.T.conj())  # Hermitize
-            lam, alpha = eigh(Gm)
+            lam, alpha = eigh(self.G[: self.basis_size, : self.basis_size])
 
             # sort eigenpair around user-specified shift
             if self.energy_shift is not None:
@@ -343,27 +334,7 @@ class DavidsonLiuSolver:
                     msg += f"r leakage {r_delta.max():.2e}"
 
             if added < to_add:
-                missing = to_add - added
-                # 'float' and 'np.float64' are not subdtypes of np.complexfloating
-                if np.issubdtype(self.dtype, np.complexfloating):
-                    # uniform distribution on unit disc around 0 in complex plane
-                    temp = np.sqrt(
-                        self._rng.uniform(0, 1, size=(self.size, missing))
-                    ) * np.exp(
-                        1j * self._rng.uniform(0, 2 * np.pi, size=(self.size, missing))
-                    )
-                else:
-                    temp = self._rng.uniform(-1.0, 1.0, size=(self.size, missing))
-
-                self.do_project_out(temp)
-
-                added2 = self.add_rows_and_orthonormalize(
-                    self.b[:, : self.basis_size],
-                    temp,
-                    self.b[:, self.basis_size :],
-                    # self.b, self.basis_size, temp, missing
-                )
-                self.basis_size += added2
+                added2 = self._add_random_vectors(to_add - added)
                 sep = ", " if msg else ""
                 msg += f"{sep}+{added2} rand"
 
@@ -390,10 +361,22 @@ class DavidsonLiuSolver:
         self._executed = True
         return lamr, evecs
 
+    def _update_subspace_hamiltonian(self, start, end):
+        """
+        Fill the rows and columns start:end of the subspace Hamiltonian G.
+        """
+        C = self._overlap(self.b[:, :end], self.sigma[:, start:end])
+        self.G[:end, start:end] = C
+        self.G[start:end, :start] = C[:start].T.conj()
+        new = self.G[start:end, start:end]
+        self.G[start:end, start:end] = 0.5 * (new + new.T.conj())
+
     def _collapse(self, alpha):
         """
         collapse both b and sigma down to collapse_size using alpha:
             new_b = b[:, :basis_size] @ alpha[:, :collapse_size]
+        The collapsed vectors are Ritz vectors, so the subspace Hamiltonian
+        becomes the diagonal matrix of their Ritz values.
         """
         k = min(self.collapse_size, self.basis_size)
         Bblk = self.b[:, : self.basis_size]
@@ -407,12 +390,36 @@ class DavidsonLiuSolver:
         # overwrite
         self.b[:, :k] = newB
         self.sigma[:, :k] = newS
+        self.G[:k, :k] = np.diag(self.lam[:k])
         self.basis_size = k
         self.sigma_size = k
         self.orthonormality_check(
             newB,
             f"\nAfter collapse: Checking orthonormality of newB with size {newB.shape[1]}",
         )
+
+    def _overlap(self, A, B):
+        """
+        Return A^H B, summed over blocks of rows.
+        Blocking helps reduce the accumulated numerical noise.
+        """
+        return block_overlap(A, B, self.overlap_block_rows)
+
+    def _add_random_vectors(self, n):
+        """Append up to n random vectors to the basis. Returns the number added."""
+        if np.issubdtype(self.dtype, np.complexfloating):
+            # uniform distribution on unit disc around 0 in complex plane
+            temp = np.sqrt(self._rng.uniform(0, 1, size=(self.size, n))) * np.exp(
+                1j * self._rng.uniform(0, 2 * np.pi, size=(self.size, n))
+            )
+        else:
+            temp = self._rng.uniform(-1.0, 1.0, size=(self.size, n))
+        self.do_project_out(temp)
+        added = self.add_rows_and_orthonormalize(
+            self.b[:, : self.basis_size], temp, self.b[:, self.basis_size :]
+        )
+        self.basis_size += added
+        return added
 
     def add_rows_and_orthonormalize(
         self, A_existing: np.ndarray, B_candidates: np.ndarray, A_slots: np.ndarray
@@ -428,13 +435,10 @@ class DavidsonLiuSolver:
 
         added = 0
         for j in range(n_cand):
-            v0 = B_candidates[:, j]
+            v0 = B_candidates[:, j].copy()
             slots_filled = A_slots[:, :added]
-            success, vnew = orthonormalize_vector(
-                v0,
-                [A_existing, slots_filled],
-                discard_tol=self.schmidt_discard_threshold,
-                ortho_tol=self.schmidt_orthogonality_threshold,
+            success, vnew = self._add_row_and_orthonormalize(
+                A_existing, slots_filled, v0
             )
             if success:
                 A_slots[:, added] = vnew
@@ -442,19 +446,63 @@ class DavidsonLiuSolver:
 
         return added
 
+    def _add_row_and_orthonormalize(
+        self, A_existing: np.ndarray, A_new: np.ndarray, v: np.ndarray
+    ) -> tuple[bool, np.ndarray]:
+        """
+        Attempt to orthonormalize vector v against the existing basis A_existing
+        and any already accepted vectors in A_new (columns). Returns (success, v),
+        where v is normalized if success is True.
+        """
+        bases = [A for A in (A_existing, A_new) if A.shape[1] > 0]
+        max_cycles = 10
+
+        # vector discarding is decided based on orthonormality instead of size
+        normv = np.sqrt(self._overlap(v, v).real)
+        # guard true division by zero only
+        if normv == 0.0:
+            return False, v
+        v /= normv
+
+        for cycle in range(max_cycles):
+            for A in bases:
+                v -= A @ self._overlap(A, v)
+
+            # compute norm and discard if too small
+            normv = np.sqrt(self._overlap(v, v).real)
+            if normv < self.schmidt_discard_threshold:
+                return False, v
+
+            # normalize
+            v /= normv
+
+            # check normalization and orthogonality
+            max_overlap = max(
+                (np.abs(self._overlap(A, v)).max() for A in bases), default=0.0
+            )
+            norm_error = abs(self._overlap(v, v) - 1.0)
+            if (
+                max_overlap < self.schmidt_orthogonality_threshold
+                and norm_error < self.schmidt_orthogonality_threshold
+            ):
+                return True, v
+
+        # failed to orthonormalize within max_cycles
+        return False, v
+
     def orthonormality_check(
         self, b: np.ndarray, msg: str = "Orthonormality check failed."
     ):
         """
         Check if the columns of b are orthonormal.
         """
-        if not np.allclose(b.T.conj() @ b, np.eye(b.shape[1]), atol=1e-11):
-            S = b.T.conj() @ b
+        S = self._overlap(b, b)
+        if not np.allclose(S, np.eye(b.shape[1]), atol=1e-11):
             logger.log_warning(f"{msg}")
             logger.log_warning(
                 f"Largest deviation from orthonormality: {np.max(np.abs(S - np.eye(S.shape[0])))}"
             )
-            logger.log_warning(f"S = {b.T.conj() @ b}")
+            logger.log_warning(f"S = {S}")
             raise ValueError(msg)
 
     def _print_information(self):

@@ -48,6 +48,8 @@ class ActiveSpaceDriver:
 
         self.system = self.ci_solver.system
         self.mos = self.ci_solver.mos
+        # orbitals downstream of a correlated calculation have no reference determinant
+        self.mos.occupations = None
         self.mo_space = self.ci_solver.mo_space
         self.dtype = self.ci_solver.dtype
 
@@ -172,9 +174,11 @@ class ActiveSpaceDriver:
         *,
         order: int,
         spin_type: str,
+        **kwargs,
     ):
+        # kwargs carries options only some solvers take, such as packed
         return self.ci_solver.make_rdm(
-            left_root, right_root, order=order, spin_type=spin_type
+            left_root, right_root, order=order, spin_type=spin_type, **kwargs
         )
 
     def make_cumulant(self, root: int, *, order: int, spin_type: str):

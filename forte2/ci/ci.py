@@ -13,8 +13,8 @@ from forte2.lib.ci_helpers import (
 from forte2.state import State, MOSpace
 from forte2.helpers.comparisons import approx
 from forte2.helpers.davidsonliu import DavidsonLiuSolver
-from forte2.base_classes import ActiveSpaceDriver, CIBase, Method
-from forte2.base_classes.params import DavidsonLiuParams, CIParams
+from forte2.base_classes import ActiveSpaceDriver, CIBase, DeterminantCIBase, Method
+from forte2.params import DavidsonLiuParams, CIParams
 from forte2.helpers import logger
 from forte2.jkbuilder import RestrictedMOIntegrals
 from forte2.orbitals import FinalOrbitals
@@ -23,6 +23,7 @@ from .ci_utils import (
     pretty_print_gas_info,
     validate_single_state_rdm,
     make_cumulant_from_rdms,
+    unpack_sd_rdm,
 )
 
 
@@ -529,7 +530,9 @@ class _CISingleStateSolver:
         indices = []
         for d in dets:
             try:
-                indices.append(self.ci_strings.determinant_index(d))
+                # RelCI stores up to 64 spinors in the alpha string of CIStrings.
+                key = d.to_determinant() if self.two_component else d
+                indices.append(self.ci_strings.determinant_index(key))
             except (IndexError, RuntimeError):
                 raise ValueError(
                     f"{owner} has the determinant {d.str(self.norb)}, which is not in "
@@ -603,6 +606,7 @@ class _CISingleStateSolver:
         *,
         order: Literal[1, 2, 3],
         spin_type: Literal["sd", "sf"],
+        packed: bool = True,
     ):
         """
         Make the RDM of the given order and representation for two CI roots.
@@ -618,6 +622,9 @@ class _CISingleStateSolver:
         spin_type : str
             "sd" (spin-dependent) or "sf" (spin-free). The aliases "spin_dependent",
             "spin-dependent", "spin_free", and "spin-free" are also accepted.
+        packed : bool, optional, default=True
+            For spin_type=sd, if True, the same-spin index pairs and triplets are packed
+            (see ``pack_sd_rdm``); if False, every block is a full tensor.
 
         Returns
         -------
@@ -643,22 +650,24 @@ class _CISingleStateSolver:
         sb = self.ci_sigma_builder
         if spin_type == "sd":
             if order == 1:
-                return (
+                rdms = (
                     sb.a_1rdm(left_ci_vec_det, right_ci_vec_det),
                     sb.b_1rdm(left_ci_vec_det, right_ci_vec_det),
                 )
-            if order == 2:
-                return (
+            elif order == 2:
+                rdms = (
                     sb.aa_2rdm(left_ci_vec_det, right_ci_vec_det),
                     sb.ab_2rdm(left_ci_vec_det, right_ci_vec_det),
                     sb.bb_2rdm(left_ci_vec_det, right_ci_vec_det),
                 )
-            return (
-                sb.aaa_3rdm(left_ci_vec_det, right_ci_vec_det),
-                sb.aab_3rdm(left_ci_vec_det, right_ci_vec_det),
-                sb.abb_3rdm(left_ci_vec_det, right_ci_vec_det),
-                sb.bbb_3rdm(left_ci_vec_det, right_ci_vec_det),
-            )
+            else:
+                rdms = (
+                    sb.aaa_3rdm(left_ci_vec_det, right_ci_vec_det),
+                    sb.aab_3rdm(left_ci_vec_det, right_ci_vec_det),
+                    sb.abb_3rdm(left_ci_vec_det, right_ci_vec_det),
+                    sb.bbb_3rdm(left_ci_vec_det, right_ci_vec_det),
+                )
+            return rdms if packed else unpack_sd_rdm(rdms, self.norb)
         # spin_type == "sf"
         if order == 1:
             return sb.sf_1rdm(left_ci_vec_det, right_ci_vec_det)
@@ -786,7 +795,7 @@ class _CISingleStateSolver:
 
 
 @dataclass
-class CISolver(CIBase):
+class CISolver(DeterminantCIBase):
     """
     A general configuration interaction (CI) solver class.
     This solver is can be called iteratively, e.g., in a MCSCF loop or a DSRG reference relaxation loop.
@@ -853,6 +862,7 @@ class CISolver(CIBase):
         *,
         order: Literal[1, 2, 3],
         spin_type: Literal["sd", "sf"],
+        packed: bool = True,
     ):
         """
         Make the RDM of the given order and representation for two absolute CI roots.
@@ -869,6 +879,9 @@ class CISolver(CIBase):
         spin_type : str
             "sd" (spin-dependent) or "sf" (spin-free). The aliases "spin_dependent",
             "spin-dependent", "spin_free", and "spin-free" are also accepted.
+        packed : bool, optional, default=True
+            For spin_type=sd, if True, the same-spin index pairs and triplets are packed
+            (see ``pack_sd_rdm``); if False, every block is a full tensor.
 
         Returns
         -------
@@ -893,6 +906,7 @@ class CISolver(CIBase):
                 right_root_in_state,
                 order=order,
                 spin_type=spin_type,
+                packed=packed,
             )
         # Cross-state: the validator above only lets this fall through when order == 1.
         left_solver = self.sub_solvers[left_state]

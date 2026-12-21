@@ -41,15 +41,18 @@ contract between links in the chain as three attributes set in `__post_init__`:
 
 `_register_parent_method` enforces all three at bind time (`__call__`), so incompatible pipelines fail
 at construction rather than mid-run. MO coefficients travel as an `MO` value object (`base_classes/mo.py`),
-reached as `self.mos.C[0]` / `self.mos.irrep_indices[0]`.
+reached as `self.mos.C[0]` / `self.mos.irrep_indices[0]`. `self.mos.occupations` holds the
+reference-determinant occupations (alpha and beta arrays for spatial MOs, one array for spinors);
+the SCF sets them, `copy`/`permute`/`to_spinorbital_basis` carry them, and the active-space drivers
+set them to `None`.
 
 #### Solvers and drivers
 
 Active-space methods come in pairs, and the distinction is load-bearing.
 
-A **solver** (`CISolver`, `RelCISolver`, `SelectedCISolver`, `RelSelectedCISolver`, all on
-`base_classes/ci_base.py::CIBase`) answers one question: solve in the *current* orbital basis with
-the *current* integrals. Its `run()` is idempotent and safe to call in a loop, and it never touches
+A **solver** (`CISolver`, `RelCISolver`, `SelectedCISolver`, `RelSelectedCISolver`, `DMRGSolver`,
+all on `base_classes/ci_base.py::CIBase`) answers one question: solve in the *current* orbital basis
+with the *current* integrals. Its `run()` is idempotent and safe to call in a loop, and it never touches
 the orbitals. 
  `base_classes/ci_base.py::CIBase` owns everything representation-agnostic — the `_startup`/`run`
  skeletons, sub-solver fan-out, state-averaged RDMs and cumulants, and transition properties.
@@ -149,6 +152,10 @@ Precedence: `FORTE_NUM_THREADS_OVERRIDE` if set, otherwise the smallest of
 cores), the process's CPU affinity mask, `OMP_NUM_THREADS`, `OMP_THREAD_LIMIT`, and
 `SLURM_CPUS_PER_TASK` (whichever are set). The effective count is printed once at `import forte2`
 
+Forte2 initializes libint once per process through `ensure_libint_initialized()` and never finalizes it.
+Libint engines used in a parallel region must be copies of a prototype built on the calling thread,
+because libint grows shared tables lazily and reads them without synchronization.
+
 ### Integrals
 All two-electron integrals are **density-fitted or Cholesky-decomposed** — there is no conventional
 4-index path, which is why a `System` requires an `auxiliary_basis_set`. Two backends sit behind one
@@ -160,11 +167,13 @@ interface: **libint2** (always) and **libcint** (`USE_LIBCINT=ON` by default). `
 ### Subsystem map (beyond the obvious)
 - `ci` — full / spin-adapted / GAS CI.
 - `sci` — selected CI / heat-bath CI (`SelectedCISolver`), usable as an active-space solver in MCSCF.
+- `dmrg` — spin-adapted DMRG through block2 (`DMRGSolver`). block2 is an optional dependency that
+  forte2 never installs; `forte2.dmrg.BLOCK2_AVAILABLE` gates the tests.
 - `determinant` / `sparse` — determinant & bit-string representations, Slater rules, `SparseOperator`/`SparseState`.
 - `mcopt` — MCSCF/CASSCF/GASSCF optimizer, exposed as `forte2.MCOptimizer` (not `MCSCF`).
 - `dsrg` — DSRG-MRPT2 and its relativistic variant.
 - `x2c` — exact two-component relativistic transform (`sf` scalar, `so` spin-orbit); gated by `System.x2c.x2c_type` (`System.x2c` is always an `X2CParams`; `X2CParams()` means no X2C).
-- `orbitals` — AVAS, ASET embedding, IAO/IBO, semicanonicalizer, cube generation, `SpinorUpcaster`.
+- `orbitals` — AVAS, ASET embedding, IAO and Löwdin/Mulliken orbital charges (`orbital_charges.py`), `Localizer` (Pipek-Mezey/IBO localization of orbital sets), semicanonicalizer, cube generation, `SpinorUpcaster`.
 - `props`, `gradients`, `optimize` — 1e-properties/populations; DF-based analytic gradients plus
   `FDGradient`, which differentiates *any* rebuildable method's energy by finite differences (see
   "Rebuilding a chain at a new geometry" above); `GeometryOptimizer` drives either.
@@ -173,7 +182,7 @@ interface: **libint2** (always) and **libcint** (`USE_LIBCINT=ON` by default). `
 ## Environment And Build
 - Preferred environment setup:
   - `conda env create -f environment.yml`
-  - `conda activate forte2` (CI uses environment name `forte`)
+  - `conda activate forte2`
 - If conda is not yet installed, install Miniconda first. On a fresh conda you must accept the
   default-channel Terms of Service before `conda env create` will run, even though
   `environment.yml` only uses conda-forge:
@@ -190,6 +199,10 @@ interface: **libint2** (always) and **libcint** (`USE_LIBCINT=ON` by default). `
   - `Libint2`, `Eigen3`, BLAS/LAPACK are required by CMake
 - `USE_LIBCINT` is enabled by default through `pyproject.toml`; override if needed:
   - `pip install . --config-settings=cmake.define.USE_LIBCINT=OFF`
+- DMRG needs block2 0.5.4 in the same environment (install steps in
+  `docs/source/quickstart/index.rst`). The PyPI wheel brings its own MKL and OpenMP, so never
+  import `pyblock2` when `forte2` is imported (that loads them into every forte2 process) and never
+  set `RTLD_GLOBAL` (that lets MKL serve forte2's own BLAS calls).
 
 ## Test Commands
 - Fast local run:

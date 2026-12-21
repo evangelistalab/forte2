@@ -1,8 +1,16 @@
 import pytest
 
-from forte2 import CI, RHF, SelectedCISolver, SpinorUpcaster, State, System
-from forte2.sci import RelSelectedCISolver
-from forte2.base_classes.params import DavidsonLiuParams, SelectedCIParams
+from forte2 import (
+    CI,
+    RHF,
+    DavidsonLiuParams,
+    RelSelectedCISolver,
+    SelectedCIParams,
+    SelectedCISolver,
+    SpinorUpcaster,
+    State,
+    System,
+)
 from forte2.helpers.comparisons import approx
 from forte2.lib.det import Determinant
 

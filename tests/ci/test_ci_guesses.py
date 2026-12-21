@@ -1,17 +1,20 @@
+import numpy as np
 import pytest
 
 from forte2 import (
     CI,
     CISolver,
+    DavidsonLiuParams,
     RHF,
     RelCISolver,
+    RelSelectedCISolver,
     SpinorUpcaster,
     State,
     System,
 )
-from forte2.base_classes.params import DavidsonLiuParams
+from forte2.ci.ci_utils import orthonormalize_guesses
 from forte2.helpers.comparisons import approx
-from forte2.lib.det import Determinant
+from forte2.lib.det import Determinant, SpinorDeterminant
 
 
 def _hf_rhf():
@@ -23,6 +26,20 @@ def _hf_rhf():
         xyz=xyz, basis_set="cc-pVDZ", auxiliary_basis_set="cc-pVTZ-JKFIT", unit="bohr"
     )
     return RHF(charge=0, e_tol=1e-12)(system)
+
+
+@pytest.mark.parametrize("dtype", [float, complex])
+def test_long_ci_guesses_are_orthonormal(dtype):
+    """Check the explicit guesses before Davidson orthogonalizes its own basis."""
+    guesses = np.full((1_000_000, 2), 1e-7, dtype=dtype)
+    guesses[:2, 0] = [0.8, 0.6]
+    guesses[:2, 1] = [-0.6, 0.8]
+    if dtype is complex:
+        guesses[:, 1] *= 1j
+    basis = orthonormalize_guesses(list(enumerate(guesses.T)))
+    # Pairwise summation gives a reference independent of BLAS accumulation.
+    gram = [[np.sum(a.conj() * b) for b in basis.T] for a in basis.T]
+    np.testing.assert_allclose(gram, np.eye(2), atol=1e-12, rtol=0)
 
 
 def test_ci_guesses():
@@ -295,6 +312,18 @@ def test_single_determinant_ci_requires_enough_guesses(options):
         CI(solver)(_hf_rhf()).run()
 
 
+@pytest.mark.parametrize("solver", [RelCISolver, RelSelectedCISolver])
+@pytest.mark.parametrize(
+    "option", ["ci_vector_guess", "guess_dets", "pinned_guess_dets"]
+)
+def test_rel_guesses_require_spinor_determinants(solver, option):
+    """An old alpha-string guess must fail before the solver starts."""
+    d = Determinant("aa00")
+    guess = [[(d, 1.0)]] if option == "ci_vector_guess" else [d, Determinant("00aa")]
+    with pytest.raises(TypeError, match=f"{option}.*SpinorDeterminant"):
+        solver(nel=2, active_orbitals=4, **{option: guess})
+
+
 def test_rel_ci_guesses():
     """User guesses for RelCISolver, with complex coefficients."""
     rhf = _hf_rhf()
@@ -340,8 +369,8 @@ def test_rel_ci_guesses():
     # determinants are spinor occupations, and coefficients may be complex
     guesses = ref_solver.get_top_determinants(n=10)
     guesses[0] = [
-        (Determinant("aaaaaaaa0000"), 1.0),
-        (Determinant("aa00aaaaaa00"), 0.05j),
+        (SpinorDeterminant("111111110000"), 1.0),
+        (SpinorDeterminant("110011111100"), 0.05j),
     ]
     mixed_solver = RelCISolver(
         nel=10,

@@ -1,7 +1,17 @@
 import numpy as np
 import pytest
 
-from forte2 import CI, CISolver, MCOptimizer, MOSpace, RHF, State, System, orbitals
+from forte2 import (
+    CI,
+    CISolver,
+    MCOptimizer,
+    MOSpace,
+    RHF,
+    State,
+    System,
+    orbitals,
+    DavidsonLiuParams,
+)
 from forte2.helpers.comparisons import approx
 from forte2.orbitals import (
     NaturalOrbitals,
@@ -10,7 +20,6 @@ from forte2.orbitals import (
     make_natural_orbitals,
     mo_overlap,
 )
-from forte2.base_classes import DavidsonLiuParams
 from forte2.state import EmbeddingMOSpace
 
 

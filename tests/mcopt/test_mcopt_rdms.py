@@ -1,8 +1,7 @@
 import numpy as np
 import pytest
 
-from forte2 import CISolver, MCOptimizer, RHF, State, System
-from forte2.base_classes import DavidsonLiuParams
+from forte2 import CISolver, MCOptimizer, RHF, State, System, DavidsonLiuParams
 
 
 def assert_tuple_allclose(got, ref, atol=1e-12):

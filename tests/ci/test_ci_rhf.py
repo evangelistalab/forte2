@@ -1,8 +1,18 @@
 import numpy as np
 import pytest
 
-from forte2 import AVAS, CI, CISolver, MOSpace, RHF, ROHF, State, System
-from forte2.base_classes import DavidsonLiuParams, CIParams
+from forte2 import (
+    AVAS,
+    CI,
+    CISolver,
+    MOSpace,
+    RHF,
+    ROHF,
+    State,
+    System,
+    DavidsonLiuParams,
+    CIParams,
+)
 from forte2.helpers.comparisons import approx
 
 

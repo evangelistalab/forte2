@@ -13,8 +13,8 @@ from forte2.state import State, MOSpace
 from forte2.symmetry.sym_utils import irrep_product
 from forte2.helpers.comparisons import approx
 from forte2.helpers.davidsonliu import DavidsonLiuSolver
-from forte2.base_classes import CIBase
-from forte2.base_classes.params import SelectedCIParams, DavidsonLiuParams
+from forte2.base_classes import DeterminantCIBase
+from forte2.params import SelectedCIParams, DavidsonLiuParams
 from forte2.helpers import logger
 from forte2.jkbuilder import RestrictedMOIntegrals
 from forte2.ci.ci_utils import (
@@ -22,6 +22,7 @@ from forte2.ci.ci_utils import (
     pretty_print_ci_summary,
     validate_single_state_rdm,
     make_cumulant_from_rdms,
+    unpack_sd_rdm,
 )
 
 
@@ -53,7 +54,7 @@ class _SelectedCISingleStateSolver:
     die_if_not_converged : bool, optional, default=False
         If True, raise an error if the CI solver does not converge.
     ci_vector_guess : list, optional
-        The initial CI vectors of this state, as ``CIBase`` processes them: one
+        The initial CI vectors of this state, as ``DeterminantCIBase`` processes them: one
         ``(absolute_root, {Determinant: coefficient})`` tuple per root. The guess
         determinants make up the initial determinant space. If
         ``sci_params.do_spin_penalty`` is True, a spin-impure guess keeps only its
@@ -588,7 +589,11 @@ class _SelectedCISingleStateSolver:
     def _check_in_space(self, dets, owner):
         """Raise if a determinant of owner is not in the CI space."""
         for d in dets:
-            if sum(d.na(i) + d.nb(i) for i in range(self.norb)) != d.count():
+            if self.two_component:
+                nactive = sum(d.get(i) for i in range(self.norb))
+            else:
+                nactive = sum(d.na(i) + d.nb(i) for i in range(self.norb))
+            if nactive != d.count():
                 raise ValueError(
                     f"{owner} has the determinant {d!r}, which is not in the CI space: "
                     f"it occupies orbitals beyond the {self.norb} active ones."
@@ -665,6 +670,10 @@ class _SelectedCISingleStateSolver:
 
     def _check_guess_dets(self, guess_dets):
         for d in guess_dets:
+            if not isinstance(d, Determinant):
+                raise TypeError(
+                    f"Guess determinants must be Determinant, got {type(d).__name__}."
+                )
             na = d.count_alpha()
             nb = d.count_beta()
             if na + self.ncore != self.state.na:
@@ -864,6 +873,7 @@ class _SelectedCISingleStateSolver:
         *,
         order: Literal[1, 2],
         spin_type: Literal["sd", "sf"],
+        packed: bool = True,
     ):
         """
         Make the RDM of the given order and representation for two CI roots.
@@ -879,6 +889,9 @@ class _SelectedCISingleStateSolver:
         spin_type : str
             "sd" (spin-dependent) or "sf" (spin-free). The aliases "spin_dependent",
             "spin-dependent", "spin_free", and "spin-free" are also accepted.
+        packed : bool, optional, default=True
+            For spin_type=sd, if True, the same-spin index pairs are packed (see
+            ``pack_sd_rdm``); if False, every block is a full tensor.
 
         Returns
         -------
@@ -903,11 +916,12 @@ class _SelectedCISingleStateSolver:
                 return helper.a_1rdm(left_root, right_root), helper.b_1rdm(
                     left_root, right_root
                 )
-            return (
+            rdms = (
                 helper.aa_2rdm(left_root, right_root),
                 helper.ab_2rdm(left_root, right_root),
                 helper.bb_2rdm(left_root, right_root),
             )
+            return rdms if packed else unpack_sd_rdm(rdms, self.norb)
         # spin_type == "sf"
         if order == 1:
             return helper.sf_1rdm(left_root, right_root)
@@ -1018,7 +1032,7 @@ class _SelectedCISingleStateSolver:
 
 
 @dataclass
-class SelectedCISolver(CIBase):
+class SelectedCISolver(DeterminantCIBase):
     """
     A selected configuration interaction (sCI) solver class.
     This solver is can be called iteratively, e.g., in a MCSCF loop or a DSRG reference relaxation loop.
@@ -1166,6 +1180,7 @@ class SelectedCISolver(CIBase):
 
     def _extra_worker_kwargs(self, index, state):
         return {
+            **super()._extra_worker_kwargs(index, state),
             "sci_params": self._runtime_sci_params[index],
             "davidson_liu_params": self._runtime_davidson_liu_params[index],
         }
@@ -1199,6 +1214,7 @@ class SelectedCISolver(CIBase):
         *,
         order: Literal[1, 2],
         spin_type: Literal["sd", "sf"],
+        packed: bool = True,
     ):
         """
         Make the RDM of the given order and representation for two absolute CI roots.
@@ -1215,6 +1231,9 @@ class SelectedCISolver(CIBase):
         spin_type : str
             "sd" (spin-dependent) or "sf" (spin-free). The aliases "spin_dependent",
             "spin-dependent", "spin_free", and "spin-free" are also accepted.
+        packed : bool, optional, default=True
+            For spin_type=sd, if True, the same-spin index pairs are packed (see
+            ``pack_sd_rdm``); if False, every block is a full tensor.
 
         Returns
         -------
@@ -1239,6 +1258,7 @@ class SelectedCISolver(CIBase):
                 right_root_in_state,
                 order=order,
                 spin_type=spin_type,
+                packed=packed,
             )
         # Cross-state: the validator above only lets this fall through when order == 1.
         left_helper = self.sub_solvers[left_state].sci_helper

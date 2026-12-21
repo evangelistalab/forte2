@@ -3,13 +3,13 @@ import scipy as sp
 
 from . import logger
 
-MACHEPS = 1e-14
-
 
 def _eigh_metric_kernel(S, rtol=1e-7):
     info = {}
     sevals, sevecs = np.linalg.eigh(S)
-    if np.any(sevals < -MACHEPS):
+    # eigh's rounding error is of order n * eps * max|lambda|
+    tol = len(sevals) * np.finfo(sevals.dtype).eps * np.abs(sevals).max()
+    if np.any(sevals < -tol):
         raise ValueError("The metric matrix must be positive semi-definite.")
     # zero out the eigenvalues that are negative due to numerical noise
     sevals[sevals < 0] = 0.0
@@ -669,6 +669,15 @@ def split_unitary(U):
     return M, R
 
 
+def block_overlap(A, B, block_rows=16384):
+    """Compute A^H B in blocks to limit roundoff in long CI vectors."""
+    out = 0
+    for start in range(0, len(B), block_rows):
+        block = slice(start, start + block_rows)
+        out += A[block].T.conj() @ B[block]
+    return out
+
+
 def orthonormalize_vector(v, bases, discard_tol=1e-8, ortho_tol=1e-12, max_cycles=3):
     """
     Orthonormalize a vector against the orthonormal columns of one or more bases, by
@@ -698,7 +707,7 @@ def orthonormalize_vector(v, bases, discard_tol=1e-8, ortho_tol=1e-12, max_cycle
         zero or linearly dependent vector, or if ``max_cycles`` passes are not enough.
     """
     bases = [Q for Q in bases if Q.shape[1] > 0]
-    v_norm = np.linalg.norm(v)
+    v_norm = np.sqrt(block_overlap(v, v).real)
     if v_norm == 0.0:
         return False, v
     v = v / v_norm
@@ -709,12 +718,12 @@ def orthonormalize_vector(v, bases, discard_tol=1e-8, ortho_tol=1e-12, max_cycle
     # multiple passes to ensure numerical stability
     for _ in range(max_cycles):
         for Q in bases:
-            v = v - Q @ (Q.conj().T @ v)
-        v_norm = np.linalg.norm(v)
+            v = v - Q @ block_overlap(Q, v)
+        v_norm = np.sqrt(block_overlap(v, v).real)
         if v_norm < discard_tol:
             return False, v
         v = v / v_norm
-        max_overlap = max((np.abs(Q.conj().T @ v).max() for Q in bases), default=0.0)
-        if max_overlap < ortho_tol and abs(np.vdot(v, v) - 1.0) < ortho_tol:
+        max_overlap = max(np.abs(block_overlap(Q, v)).max() for Q in bases)
+        if max_overlap < ortho_tol and abs(block_overlap(v, v) - 1.0) < ortho_tol:
             return True, v
     return False, v

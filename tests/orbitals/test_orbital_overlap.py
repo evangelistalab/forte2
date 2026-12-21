@@ -3,10 +3,9 @@ import logging
 import numpy as np
 import pytest
 
-from forte2 import GHF, RHF, System
+from forte2 import GHF, RHF, System, X2CParams
 from forte2.orbitals import mo_overlap, transfer_orbitals
 from forte2.helpers.comparisons import approx
-from forte2.base_classes import X2CParams
 
 
 def _system(delta, basis_set="cc-pvdz", x2c=None):

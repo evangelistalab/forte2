@@ -230,9 +230,13 @@ don't appear. The characters are:
 ``0``
     Empty.
 
-In the two-component solvers, each character is a spinor, so a determinant contains only ``a`` and
-``0``. For example, ``Determinant("aaaaaaaa0000")`` puts eight electrons in the first eight of
-twelve spinors.
+Both two-component solvers take ``SpinorDeterminant``. Each character specifies the occupation
+of one spinor, with ``1`` for occupied and ``0`` for empty. This example puts eight electrons
+in the first eight of twelve active spinors::
+
+    from forte2.lib.det import SpinorDeterminant
+
+    guess = SpinorDeterminant("111111110000")
 
 Initial guesses
 ---------------
@@ -382,7 +386,7 @@ After ``run``, both drivers hold the energies of the roots in ``E_ci`` and their
 use. The solver provides the wavefunctions:
 
 - ``ci_solver.get_top_determinants(n)`` returns the ``n`` largest determinants of each root, as
-  ``(Determinant, coefficient)`` pairs.
+  ``(determinant, coefficient)`` pairs. The determinant is a ``SpinorDeterminant`` for two-component solvers.
 - The drivers' ``make_rdm`` and ``make_cumulant`` methods return reduced density matrices and
   cumulants. See :doc:`rdms`.
 

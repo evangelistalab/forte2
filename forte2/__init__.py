@@ -1,4 +1,4 @@
-__version__ = "2026.11.2"
+__version__ = "2026.12.3"
 __author__ = "Forte2 Developers"
 
 from .helpers.echo_script import echo_invoking_script
@@ -16,18 +16,26 @@ except Exception as e:
 
 
 from .integrals import integrals
-from .base_classes import X2CParams
+from .params import (
+    X2CParams,
+    DavidsonLiuParams,
+    CIParams,
+    SelectedCIParams,
+    DMRGParams,
+)
 from .system import System, ModelSystem, HubbardModel
 from .state import State, RelState, MOSpace
 from .scf import RHF, ROHF, UHF, GHF
 from .ci import CI, CISolver, RelCISolver
 from .sci import SelectedCISolver, RelSelectedCISolver
+from .dmrg import DMRGSolver
 from .x2c import x2c
 from .orbitals import (
     AVAS,
     CubeGenerator,
     Cube,
     ASET,
+    Localizer,
     write_orbital_cubes,
     SpinorUpcaster,
 )
@@ -36,7 +44,7 @@ from .optimize import GeometryOptimizer
 from .gradients import FDGradient
 from .props import get_1e_property, mulliken_population
 from .helpers import logger, set_verbosity_level, comparisons
-from .dsrg import DSRG_MRPT2, RelDSRG_MRPT2
+from .dsrg import DSRG_MRPT2, DSRG_MRPT3, RelDSRG_MRPT2
 
 from .mods_manager import load_mods, enable_mod
 

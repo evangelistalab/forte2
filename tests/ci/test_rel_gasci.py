@@ -1,12 +1,11 @@
 import pytest
 import numpy as np
 
-from forte2 import CI, RHF, ROHF, RelCISolver, RelState, System
+from forte2 import CI, RHF, ROHF, RelCISolver, RelState, System, DavidsonLiuParams
 from forte2 import CI
 from forte2.orbitals import SpinorUpcaster
 from forte2.helpers.comparisons import approx
 from forte2.system.build_basis import BSE_AVAILABLE
-from forte2.base_classes import DavidsonLiuParams
 
 
 def test_rel_gasci_rhf_1():
