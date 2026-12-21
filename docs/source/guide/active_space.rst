@@ -35,7 +35,7 @@ Both drivers accept any solver.
 Run a CASCI calculation
 -----------------------
 
-To solve the CI problem in the Hartree-Fock orbitals, pass a solver to ``CI`` and attach it to the
+To solve the CI problem in the Hartree-Fock basis, pass a solver to ``CI`` and attach it to the
 Hartree-Fock calculation::
 
     import forte2
