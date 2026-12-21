@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from forte2.helpers.davidsonliu import DavidsonLiuSolver
 from forte2.helpers.comparisons import approx
@@ -365,9 +366,10 @@ def test_dl_restart_2():
 
     solver.add_h_diag(np.diag(matrix2))
     solver.add_sigma_builder(sigma_builder2)
-    evals, _ = solver.solve()
+    evals2, _ = solver.solve()
 
-    assert evals[0] == approx(ref_evals2[0])
+    assert evals2[0] == approx(ref_evals2[0])
+    assert evals[0] == approx(ref_evals[0])
 
 
 def test_dl_restart_from_unconverged():
@@ -448,3 +450,132 @@ def test_dl_shift():
     P_ref = ref_vecs[:, :nroot] @ ref_vecs[:, :nroot].T
     diff_norm = np.linalg.norm(P_solver - P_ref)
     assert diff_norm < 1e-5, f"Eigenvector subspaces differ (norm {diff_norm:.2e})"
+
+
+def test_full_space_still_requires_small_residuals():
+    # A large energy offset makes this absolute tolerance unattainable.
+    H = 1e9 * np.eye(4) + np.array(
+        [[1, 2, 3, 4], [2, 5, 6, 7], [3, 6, 8, 9], [4, 7, 9, 10]]
+    )
+    solver = DavidsonLiuSolver(4, 2, DavidsonLiuParams(r_tol=1e-11))
+    solver.add_guesses(np.eye(4))
+    solver.add_h_diag(H.diagonal())
+    solver.add_sigma_builder(lambda b, s: np.matmul(H, b, out=s))
+    values, vectors = solver.solve()
+
+    residuals = np.linalg.norm(H @ vectors - vectors * values, axis=0)
+    assert residuals.max() > solver.r_tol
+    assert not solver.converged, residuals
+
+
+def test_collapse_ignores_discarded_columns(monkeypatch):
+    # Force a restart after three iterations. Unused workspace may contain anything.
+    params = DavidsonLiuParams(basis_per_root=3, collapse_per_root=1, maxiter=4)
+    solver = DavidsonLiuSolver(8, 1, params)
+    H = np.diag(np.arange(8.0)) + np.eye(8, k=1) + np.eye(8, k=-1)
+    solver.add_guesses(np.eye(8, 1))
+    solver.add_h_diag(H.diagonal())
+    solver.add_sigma_builder(lambda b, s: np.matmul(H, b, out=s))
+    collapse = solver._collapse
+
+    def poison_unused_columns(alpha):
+        collapse(alpha)
+        solver.b[:, solver.basis_size :] = np.nan
+
+    monkeypatch.setattr(solver, "_collapse", poison_unused_columns)
+    # A valid correction is available, so a random replacement signals its loss.
+    monkeypatch.setattr(
+        solver, "_add_random_vectors", lambda n: pytest.fail("lost correction")
+    )
+    solver.solve()
+    assert np.isnan(solver.b[:, 2]).all()
+
+
+def test_projection_preserves_guesses():
+    solver = DavidsonLiuSolver(3, 1)
+    guesses = np.array([[0.5], [1.0], [0.5]])
+    original = guesses.copy()
+    solver.add_guesses(guesses)
+    solver.add_project_out([np.eye(3)[0]])
+    H = np.diag([0.0, 1.0, 2.0])
+    solver.add_h_diag(H.diagonal())
+    solver.add_sigma_builder(lambda b, s: np.matmul(H, b, out=s))
+    solver.solve()
+    np.testing.assert_array_equal(guesses, original)
+
+
+def test_projection_discards_dependent_directions():
+    solver = DavidsonLiuSolver(4, 1)
+    q = np.eye(4)[0]
+    solver.add_project_out([q, q, np.zeros(4)])
+    projected = np.eye(4)
+    solver.do_project_out(projected)
+    np.testing.assert_allclose(projected, np.diag([0, 1, 1, 1]), atol=1e-14)
+
+
+def test_projection_pads_complex_vectors():
+    solver = DavidsonLiuSolver(4, 1, dtype=complex)
+    solver.add_project_out([np.array([1, 1j]), np.array([0, 0, 1, 0])])
+    projected = np.eye(4, dtype=complex)
+    solver.do_project_out(projected)
+    Q = np.array([[1, 1j, 0, 0], [0, 0, np.sqrt(2), 0]]).T / np.sqrt(2)
+    np.testing.assert_allclose(projected, np.eye(4) - Q @ Q.conj().T, atol=1e-14)
+
+
+def test_orthonormality_enforces_absolute_tolerance():
+    solver = DavidsonLiuSolver(2, 1)
+    with pytest.raises(ValueError, match="Orthonormality check failed"):
+        solver.orthonormality_check(np.array([[1 + 1e-7], [0.0]]))
+
+
+def test_changed_projection_on_restart():
+    # The excluded direction is not an eigenvector. Only the projected
+    # residual vanishes, and the old root must be projected again.
+    solver = DavidsonLiuSolver(2, 1)
+    H = np.array([[1.0, 2.0], [2.0, 3.0]])
+    solver.add_guesses(np.eye(2))
+    solver.add_h_diag(H.diagonal())
+    solver.add_sigma_builder(lambda b, s: np.matmul(H, b, out=s))
+    original, _ = solver.solve()
+
+    solver.add_project_out([np.array([1.0])])
+    values, vectors = solver.solve()
+    assert solver.converged
+    assert values[0] == approx(3.0)
+    np.testing.assert_allclose(abs(vectors[:, 0]), [0, 1], atol=1e-14)
+
+    solver.add_project_out([])
+    restored, _ = solver.solve()
+    assert solver.converged
+    assert restored[0] == approx(original[0])
+
+
+def test_impossible_davidson_spaces():
+    with pytest.raises(ValueError, match="dimension"):
+        DavidsonLiuSolver(2, 3)
+    with pytest.raises(ValueError, match="at least one iteration"):
+        DavidsonLiuSolver(2, 1, DavidsonLiuParams(maxiter=0))
+    solver = DavidsonLiuSolver(3, 2)
+    with pytest.raises(ValueError, match="Too few independent"):
+        solver.add_project_out(np.eye(3)[:2])
+    with pytest.raises(ValueError, match="complex solver"):
+        solver.add_project_out([np.array([1, 1j])])
+
+
+def test_convergence_rechecks_cached_sigma(monkeypatch):
+    # Simulate loss of a small component during a basis rotation. Both cached
+    # convergence tests pass for e0, but its true residual is 1e-9.
+    solver = DavidsonLiuSolver(2, 1, DavidsonLiuParams(maxiter=1, r_tol=1e-10))
+    H = np.array([[0.0, 1e-9], [1e-9, 1.0]])
+    solver.add_guesses(np.eye(2, 1))
+    solver.add_h_diag(H.diagonal())
+    solver.add_sigma_builder(lambda b, s: np.matmul(H, b, out=s))
+    update = solver._update_subspace_hamiltonian
+
+    def drop_component(start, end):
+        update(start, end)
+        solver.sigma[1, 0] = 0.0
+
+    monkeypatch.setattr(solver, "_update_subspace_hamiltonian", drop_component)
+    solver.solve()
+    assert not solver.converged

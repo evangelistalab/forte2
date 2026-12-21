@@ -124,20 +124,21 @@ def test_mutual_correlation_h2_orbopt():
         CISolver(
             State(system=system, multiplicity=1, ms=0.0),
             active_orbitals=list(range(10)),
-            davidson_liu_params=DavidsonLiuParams(e_tol=1e-10, r_tol=1e-5),
+            davidson_liu_params=DavidsonLiuParams(e_tol=1e-12, r_tol=1e-10),
         )
     )(rhf)
 
     ci.run()
 
+    # Reference correlations from exact CI. These depend on the vectors to first order.
     mca = MutualCorrelationAnalysis(ci)
-    assert mca.total_correlation == approx(0.512615148)
-    assert mca.M2[0, 1] == approx(0.416025017)
+    assert mca.total_correlation == approx(0.512618518476)
+    assert mca.M2[0, 1] == approx(0.416027375194)
 
     # Use a fixed seed for deterministic optimization in tests
     mca.optimize_orbitals(seed=1023)
-    assert mca.total_correlation == approx(0.512615148)
-    assert mca.M2[0, 1] == approx(0.511668631)
+    assert mca.total_correlation == approx(0.512618518476)
+    assert mca.M2[0, 1] == approx(0.511671973079)
 
 
 def test_mutual_correlation_h6():
@@ -159,15 +160,16 @@ def test_mutual_correlation_h6():
         CISolver(
             State(system=system, multiplicity=1, ms=0.0),
             active_orbitals=list(range(6)),
-            davidson_liu_params=DavidsonLiuParams(e_tol=1e-10, r_tol=1e-5),
+            davidson_liu_params=DavidsonLiuParams(e_tol=1e-12, r_tol=1e-10),
         )
     )(rhf)
 
     ci.run()
 
+    # Reference correlations from exact CI. These depend on the vectors to first order.
     mca = MutualCorrelationAnalysis(ci)
-    assert mca.total_correlation == approx(0.815410515)
-    assert mca.M2[2, 3] == approx(0.562132887)
+    assert mca.total_correlation == approx(0.815410739227)
+    assert mca.M2[2, 3] == approx(0.562132536096)
 
     summary = mca.mutual_correlation_matrix_summary()
     assert float(summary.splitlines()[5].split()[-1]) == approx(0.562133)
