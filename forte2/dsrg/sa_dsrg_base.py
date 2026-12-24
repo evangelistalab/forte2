@@ -4,7 +4,7 @@ from typing import Literal, get_args
 import numpy as np
 
 from forte2.ci.ci_utils import make_2cumulant_sf
-from .dsrg_base import DSRGBase
+from .dsrg_base import DSRGBase, DSRGHbar
 from .dsrg_common import ZeroTensor, _DSRGHelper
 from .utils import (
     cas_energy_given_RDMs,
@@ -16,6 +16,14 @@ from .utils import (
 )
 
 CumulantApproximation = Literal["full", "1-qdsrg", "2-qdsrg", "2p-qdsrg"]
+
+
+def _check_cumulant_approximation(value):
+    if value not in get_args(CumulantApproximation):
+        raise ValueError(
+            "cumulant_approximation must be one of "
+            f"{', '.join(get_args(CumulantApproximation))}."
+        )
 
 
 @dataclass
@@ -33,11 +41,7 @@ class SADSRGBase(DSRGBase):
     def __post_init__(self):
         super().__post_init__()
         self.requires_attrs |= {"two_component": False}
-        if self.cumulant_approximation not in get_args(CumulantApproximation):
-            raise ValueError(
-                "cumulant_approximation must be one of "
-                f"{', '.join(get_args(CumulantApproximation))}."
-            )
+        _check_cumulant_approximation(self.cumulant_approximation)
 
     def _reference_densities(self):
         """Return mutually consistent RDMs and cumulants in the reference active orbitals."""
@@ -95,9 +99,7 @@ class SADSRGBase(DSRGBase):
 
         U = self.Uactv
         cumulants = dict()
-        cumulants["gamma1"] = np.einsum(
-            "ip,ij,jq->pq", U, g1, U.conj(), optimize=True
-        )
+        cumulants["gamma1"] = np.einsum("ip,ij,jq->pq", U, g1, U.conj(), optimize=True)
         cumulants["eta1"] = (
             2 * np.eye(cumulants["gamma1"].shape[0]) - cumulants["gamma1"]
         )
@@ -109,7 +111,14 @@ class SADSRGBase(DSRGBase):
         if not isinstance(l3, ZeroTensor):
             l3 = np.einsum(
                 "ip,jq,kr,ijklmn,ls,mt,nu->pqrstu",
-                U, U, U, l3, U.conj(), U.conj(), U.conj(), optimize=True
+                U,
+                U,
+                U,
+                l3,
+                U.conj(),
+                U.conj(),
+                U.conj(),
+                optimize=True,
             )
         cumulants["lambda2"] = l2
         cumulants["lambda3"] = l3
@@ -128,6 +137,14 @@ class SADSRGBase(DSRGBase):
             for blk in self.dsrg_helper.non_od_1_labels
         }
         ints["eps"] = {x: self.eps[sl].copy() for x, sl in _sl.items()}
+
+        if self._parent_is_fno:
+            shift = self.parent_method.hbar_shift
+            # The shift is an operator, so its energy follows the reference. It
+            # equals shift.e_dsrg only for the reference the shift was built on.
+            ints["E_shift"] = cas_energy_given_RDMs(
+                shift.hbar0, shift.hbar1, shift.hbar2, g1, g2
+            )
 
         return ints, cumulants
 
@@ -241,26 +258,26 @@ class SADSRGBase(DSRGBase):
         _hbar2 = self.hbar2 + np.einsum("ijab->abij", self.hbar2)
         _hbar2 += self.ints["V"]["aaaa"]
 
-        self._hbar0, _hbar1 = degno_active_sf(
-            self.E_dsrg,
+        e_dsrg = self._E_dsrg_bare
+        hbar0, _hbar1 = degno_active_sf(
+            e_dsrg,
             _hbar1,
             _hbar2,
             self.cumulants["gamma1"],
             self.cumulants["lambda2"],
         )
-        self._hbar1_canon, self._hbar2_canon = rotate_active_ints(
-            _hbar1, _hbar2, self.Uactv
-        )
+        hbar1, hbar2 = rotate_active_ints(_hbar1, _hbar2, self.Uactv)
 
-    def do_reference_relaxation(self):
-        self._build_hbar()
+        if self._parent_is_fno:
+            shift = self.parent_method.hbar_shift
+            e_dsrg += self.ints["E_shift"]
+            hbar0 += shift.hbar0
+            hbar1 += shift.hbar1
+            hbar2 += shift.hbar2
+        self.hbar = DSRGHbar(e_dsrg, hbar0, hbar1, hbar2)
+
+    def _release_ints(self):
         # The integrals are rebuilt for the relaxed reference, so release them
         # before the CI solve rather than holding both sets at once.
         for key in ("F", "F0", "V", "B"):
             self.ints.pop(key)
-
-        self.ci_solver.set_ints(self._hbar0, self._hbar1_canon, self._hbar2_canon)
-        self.ci_solver.run()
-        e_relaxed = self.ci_solver.compute_average_energy()
-        self.relax_eigvals = self.ci_solver.evals_flat.copy()
-        return e_relaxed

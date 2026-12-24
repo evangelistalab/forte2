@@ -42,6 +42,7 @@ Here is a (non-exhaustive) list of the current capabilities of Forte2:
   
   * Non-relativistic DSRG-MRPT2 with reference relaxation and state-averaging [8]_
   * Non-relativistic DSRG-MRPT3 with reference relaxation and state-averaging [12]_
+  * Frozen natural orbitals (FNOs) for non-relativistic DSRG-MRPT2 and DSRG-MRPT3, with a second-order truncation correction [18]_
   * Two-component relativistic DSRG-MRPT2 with reference relaxation and state-averaging [13]_
   * Non-relativistic (Q)DSRG with cumulant truncation for quantum-ready effective Hamiltonians [15]_, including λ₂-DSRG-MRPT2 [16]_
   
@@ -78,3 +79,4 @@ References
 .. [15] Huang, R.; Li, C.; Evangelista, F. A. Leveraging Small-Scale Quantum Computers with Unitarily Downfolded Hamiltonians. PRX Quantum 2023, 4 (2), 020313. https://doi.org/10.1103/PRXQuantum.4.020313.
 .. [16] Li, S.; Misiewicz, J. P.; Evangelista, F. A. Intruder-Free Cumulant-Truncated Driven Similarity Renormalization Group Second-Order Multireference Perturbation Theory. J. Chem. Phys. 2023, 159 (11), 114106. https://doi.org/10.1063/5.0159403.
 .. [17] Zhai, H.; Larsson, H. R.; Lee, S.; Cui, Z.-H.; Zhu, T.; Sun, C.; Peng, L.; Peng, R.; Liao, K.; Tölle, J.; Yang, J.; Li, S.; Chan, G. K.-L. Block2: A Comprehensive Open Source Framework to Develop and Apply State-of-the-Art DMRG Algorithms in Electronic Structure and Beyond. J. Chem. Phys. 2023, 159 (23), 234801. https://doi.org/10.1063/5.0180424.
+.. [18] Li, C.; Mao, S.; Huang, R.; Evangelista, F. A. Frozen Natural Orbitals for the State-Averaged Driven Similarity Renormalization Group. J. Chem. Theory Comput. 2024, 20 (10), 4170-4181. https://doi.org/10.1021/acs.jctc.4c00152.
