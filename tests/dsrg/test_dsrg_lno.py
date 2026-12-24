@@ -1,0 +1,169 @@
+import numpy as np
+import pytest
+
+from forte2 import CISolver, MCOptimizer, RHF, State, System
+from forte2.dsrg import DSRG_FNO, DSRG_MRPT2, DSRG_MRPT3, LNO_DSRG_MRPT3
+from forte2.dsrg.dsrg_lno import _AmplitudePT2, _lno_densities
+from forte2.helpers.comparisons import approx, approx_abs
+
+N2_XYZ = "N 0.0 0.0 0.000\nN 0.0 0.0 2.074"
+
+# CH2O with a stretched C=O bond
+CH2O_XYZ = """
+O  0.000  0.000  1.350
+C  0.000  0.000  0.000
+H  0.000  0.940 -0.590
+H  0.000 -0.940 -0.590
+"""
+
+
+def _n2_reference(symmetry=False, states=None, nroots=1):
+    system = System(
+        xyz=N2_XYZ,
+        basis_set="cc-pVDZ",
+        auxiliary_basis_set="cc-pVTZ-JKFIT",
+        minao_basis_set="cc-pvtz-minao",
+        unit="bohr",
+        symmetry=symmetry,
+    )
+    rhf = RHF(charge=0, e_tol=1e-12)(system)
+    ci_solver = CISolver(
+        states=states or State(nel=14, multiplicity=1, ms=0.0),
+        nroots=nroots,
+        core_orbitals=4,
+        active_orbitals=6,
+    )
+    return MCOptimizer(ci_solver, e_tol=1e-10, g_tol=1e-8)(rhf)
+
+
+def _ch2o_reference():
+    system = System(
+        xyz=CH2O_XYZ,
+        basis_set="cc-pVDZ",
+        auxiliary_basis_set="cc-pVTZ-JKFIT",
+        minao_basis_set="cc-pvtz-minao",
+        symmetry=False,
+    )
+    rhf = RHF(charge=0, e_tol=1e-12)(system)
+    ci_solver = CISolver(
+        states=State(nel=16, multiplicity=1, ms=0.0),
+        core_orbitals=6,
+        active_orbitals=4,
+    )
+    return MCOptimizer(ci_solver, e_tol=1e-10, g_tol=1e-7)(rhf)
+
+
+@pytest.mark.parametrize("cumulants", ["full", "2p-qdsrg", "1-qdsrg"])
+def test_lno_mrpt3_untruncated(cumulants):
+    """Zero cutoffs reproduce DSRG-MRPT3, state-averaged over spins."""
+    states = [
+        State(nel=14, multiplicity=1, ms=0.0),
+        State(nel=14, multiplicity=3, ms=0.0),
+    ]
+    mc = _n2_reference(states=states, nroots=[1, 1])
+    options = dict(
+        flow_param=1.0, frozen_core_orbitals=2, cumulant_approximation=cumulants
+    )
+    pt3 = DSRG_MRPT3(**options)(mc)
+    pt3.run()
+    lno = LNO_DSRG_MRPT3(core_cutoff=0, virtual_cutoff=0, **options)(mc)
+    lno.run()
+
+    assert lno.E == approx(pt3.E)
+    assert sum(c.e_pt2 for c in lno.clusters) == approx(pt3.e_dsrg_mrpt2)
+    assert len(lno.clusters) == 3
+    assert all((c.ncore, c.nvirt) == (2, 18) for c in lno.clusters)
+
+
+def test_lno_mrpt3_truncation():
+    """The error falls with the cutoffs, and the PT2 energy isn't truncated."""
+    mc = _ch2o_reference()
+    pt3 = DSRG_MRPT3(flow_param=0.5, frozen_core_orbitals=2)(mc)
+    pt3.run()
+    pt2 = DSRG_MRPT2(flow_param=0.5, frozen_core_orbitals=2)(mc)
+    pt2.run()
+
+    errors, sizes = [], []
+    for core_cutoff, virtual_cutoff in ((1e-3, 1e-4), (1e-4, 1e-5), (1e-5, 1e-6)):
+        lno = LNO_DSRG_MRPT3(
+            flow_param=0.5,
+            frozen_core_orbitals=2,
+            core_cutoff=core_cutoff,
+            virtual_cutoff=virtual_cutoff,
+        )(mc)
+        lno.run()
+        assert lno.E_pt2 == approx(pt2.E)
+        errors.append(abs(lno.E - pt3.E))
+        sizes.append(sum(c.nvirt for c in lno.clusters))
+    assert errors[0] > errors[1] > errors[2]
+    assert errors[2] < 1e-4
+    assert sizes[0] < sizes[1] < sizes[2]
+
+
+def test_lno_densities():
+    """The streamed densities match those of the full amplitude tensors."""
+    mc = _ch2o_reference()
+    pt2 = _AmplitudePT2(flow_param=0.5, frozen_core_orbitals=2)(mc)
+    pt2.run()
+    nc, na, nv = pt2.ncore, pt2.nact, pt2.nvirt
+    U = np.linalg.qr(np.random.default_rng(0).normal(size=(nc, nc)))[0]
+    D_core, D_virt = _lno_densities(pt2, U)
+
+    # T2[ijab] with i, j in core + active and a, b in active + virtual
+    C, eps = pt2._C_semican, pt2.eps
+    hole, part = np.r_[0 : nc + na], np.r_[nc : nc + na + nv]
+    B = pt2.fock_builder.B_tensor_gen_block(C[:, hole].copy(), C[:, part].copy())
+    V = np.einsum("Qia,Qjb->ijab", B, B, optimize=True)
+    d = (
+        eps[hole][:, None, None, None]
+        + eps[hole][:, None, None]
+        - eps[part][:, None]
+        - eps[part]
+    )
+    small = np.abs(d) < 1e-6
+    T = V * np.where(small, 0.5 * d, -np.expm1(-0.5 * d**2) / np.where(small, 1, d))
+    T[nc:, nc:, :na, :na] = 0  # internal amplitudes
+
+    T_loc = np.einsum("mi,mjab->ijab", U, T[:nc], optimize=True)
+    # A target's virtual density counts both particle indices, its core density
+    # only its partner's.
+    T_v = T_loc[:, :, :, na:]
+    Dv = 2 * np.einsum("ijca,ijcb->iab", T_v, T_v, optimize=True)
+    T_v = T_loc[:, :, na:, :]
+    Dv += 2 * np.einsum("ijac,ijbc->iab", T_v, T_v, optimize=True)
+    T_c = T_loc[:, :nc]
+    Dc = 2 * np.einsum("ijab,ikab->ijk", T_c, T_c, optimize=True)
+    assert D_virt[:nc] == approx_abs(Dv, 1e-10)
+    assert D_core[:nc] == approx_abs(Dc, 1e-10)
+
+
+def test_lno_all_orbitals_discarded():
+    """Cutoffs that discard every natural orbital still give a valid calculation."""
+    mc = _n2_reference()
+    lno = LNO_DSRG_MRPT3(frozen_core_orbitals=2, core_cutoff=10, virtual_cutoff=10)(mc)
+    lno.run()
+    assert [(c.ncore, c.nvirt) for c in lno.clusters] == [(1, 1), (1, 1), (0, 1)]
+    assert np.isfinite(lno.E)
+
+
+def test_lno_no_core():
+    """Without correlated core orbitals, only the active cluster is left."""
+    mc = _n2_reference()
+    pt3 = DSRG_MRPT3(frozen_core_orbitals=4)(mc)
+    pt3.run()
+    lno = LNO_DSRG_MRPT3(frozen_core_orbitals=4, core_cutoff=0, virtual_cutoff=0)(mc)
+    lno.run()
+    assert len(lno.clusters) == 1
+    assert lno.E == approx(pt3.E)
+
+
+def test_lno_invalid_input():
+    with pytest.raises(ValueError, match="virtual_cutoff"):
+        LNO_DSRG_MRPT3(virtual_cutoff=-1e-6)
+    with pytest.raises(ValueError, match="cumulant_approximation"):
+        LNO_DSRG_MRPT3(cumulant_approximation="3-qdsrg")
+    mc = _n2_reference()
+    with pytest.raises(TypeError, match="DSRG_FNO"):
+        LNO_DSRG_MRPT3()(DSRG_FNO(num_virtuals=5)(mc))
+    with pytest.raises(ValueError, match="symmetry=False"):
+        LNO_DSRG_MRPT3()(_n2_reference(symmetry=True)).run()
