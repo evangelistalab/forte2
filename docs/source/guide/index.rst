@@ -8,6 +8,7 @@ User guide
     relativistic
     symmetry
     integrals
+    mp2
     determinants
     rdms
     gradients
