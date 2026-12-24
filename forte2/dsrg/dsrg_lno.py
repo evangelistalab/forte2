@@ -11,7 +11,6 @@ try:
 except ImportError:
     threadpool_limits = None
 
-from forte2.base_classes import Method
 from forte2.helpers import logger
 from forte2.jkbuilder.jkbuilder import FockBuilderOTF
 from forte2.lib import cpp_helpers
@@ -19,13 +18,11 @@ from forte2.orbitals.orbital_charges import IAO
 from forte2.orbitals.pipek_mezey import pipek_mezey_rotation
 from forte2.state import MOSpace
 
-from .dsrg_base import DSRGBase
 from .dsrg_common import _DSRGHelper
 from .dsrg_fno import DSRG_FNO, _TruncatedReference
 from .dsrg_mrpt2 import DSRG_MRPT2
 from .dsrg_mrpt3 import DSRG_MRPT3
-from .sa_dsrg_base import CumulantApproximation, _check_cumulant_approximation
-from .utils import compute_t2_block
+from .utils import compute_t2_block, rotate_active_ints
 
 
 @dataclass
@@ -56,12 +53,12 @@ class LNOCluster:
 
 
 @dataclass
-class LNO_DSRG_MRPT3(Method):
+class LNO_DSRG_MRPT3(DSRG_MRPT2):
     r"""
-    Local natural orbital (LNO) DSRG-MRPT3 energies.
+    Local natural orbital (LNO) DSRG-MRPT3.
 
-    The DSRG energy is linear in the amplitudes of the outermost commutator, so
-    it splits exactly into one term per localized core orbital, plus one of the
+    The DSRG energy and active-space effective Hamiltonian are linear in the
+    amplitudes of the outermost commutator, so each splits exactly into one term per localized core orbital, plus one of the
     amplitudes without core indices. Each term is computed by the canonical
     DSRG-MRPT3 code in a cluster: the active orbitals, the target core orbital,
     and the natural orbitals that couple to it most strongly. The energy is
@@ -70,7 +67,8 @@ class LNO_DSRG_MRPT3(Method):
         E = E_\mathrm{PT2} + \sum_k E^{(3)}_k,
 
     where :math:`E_\mathrm{PT2}` is the DSRG-MRPT2 energy in the full orbital
-    space and :math:`E^{(3)}_k` are the third-order terms of cluster :math:`k`.
+    space and :math:`E^{(3)}_k` are the third-order terms of cluster :math:`k`. The
+    effective Hamiltonian that relaxes the reference is built in the same way.
 
     Parameters
     ----------
@@ -82,23 +80,34 @@ class LNO_DSRG_MRPT3(Method):
     virtual_cutoff : float, optional, default=1e-6
         Keep the virtual natural orbitals with an occupation number of at least
         this value. Zero cutoffs reproduce DSRG-MRPT3.
+    relax_reference, relax_maxiter, relax_tol : optional
+        The reference relaxation options, as for `DSRG_MRPT3`.
     frozen_core_orbitals, frozen_virtual_orbitals : int | list[int], optional
         Orbitals left out of the correlation treatment, as for `DSRG_MRPT3`.
     cumulant_approximation : {"full", "1-qdsrg", "2-qdsrg", "2p-qdsrg"}, optional, default="full"
         The cumulants retained, as for `DSRG_MRPT3`.
+    save_hbar : bool, optional, default=False
+        Build ``hbar`` even without reference relaxation.
 
     Attributes
     ----------
     E_dsrg : float
-        The LNO-DSRG-MRPT3 total energy.
+        The LNO-DSRG-MRPT3 total energy evaluated with the current reference.
     E_pt2 : float
-        The DSRG-MRPT2 total energy in the full orbital space.
+        The DSRG-MRPT2 total energy in the full orbital space, with the current
+        reference.
     clusters : list[LNOCluster]
-        The size and energies of each cluster.
+        The size and energies of each cluster, with the current reference.
+    E_relaxed_ref, relax_energies, relax_eigvals, relax_eigvals_history, hbar
+        As for `DSRG_MRPT3`.
 
     Notes
     -----
-    The reference is not relaxed. The natural orbitals are eigenvectors of the
+    This class extends `DSRG_MRPT2`, which gives the second-order part.
+
+    The clusters are chosen with the unrelaxed reference and then keep their
+    orbitals, so that the energy is a smooth function of the reference while it
+    relaxes. The natural orbitals are eigenvectors of the
     spin-free densities :math:`D^i_{ab} = 2 \sum_{jc} (T_{ij}^{ac} T_{ij}^{bc} +
     T_{ij}^{ca} T_{ij}^{cb})` and :math:`D^i_{jk} = 2 \sum_{ab} T_{ij}^{ab}
     T_{ik}^{ab}` of the first-order amplitudes, with :math:`i` localized. They
@@ -111,36 +120,30 @@ class LNO_DSRG_MRPT3(Method):
     memory. Without threadpoolctl, the clusters run one after another.
     """
 
-    flow_param: float = 0.5
     core_cutoff: float = 1e-5
     virtual_cutoff: float = 1e-6
-    frozen_core_orbitals: int | list[int] = None
-    frozen_virtual_orbitals: int | list[int] = None
-    cumulant_approximation: CumulantApproximation = "full"
 
     clusters: list[LNOCluster] = field(init=False, default_factory=list)
 
     def __post_init__(self):
-        self.requires = {"system", "mos", "mo_space"}
-        self.provides = {"system", "mos", "mo_space"}
-        self.requires_attrs |= {"ci_solver": None, "two_component": False}
+        super().__post_init__()
         for name in ("core_cutoff", "virtual_cutoff"):
             if getattr(self, name) < 0:
                 raise ValueError(
                     f"{name} must be non-negative, got {getattr(self, name)}."
                 )
-        _check_cumulant_approximation(self.cumulant_approximation)
+        if self.do_compute_1rdm_vv:
+            raise ValueError("LNO_DSRG_MRPT3 does not compute a 1-RDM.")
 
     def __call__(self, parent_method):
-        if isinstance(parent_method, (DSRGBase, DSRG_FNO, LNO_DSRG_MRPT3)):
+        if isinstance(parent_method, DSRG_FNO):
             raise TypeError(
-                f"LNO_DSRG_MRPT3 cannot use {type(parent_method).__name__} as its "
-                "reference. Use CI or MCOptimizer."
+                "LNO_DSRG_MRPT3 cannot use DSRG_FNO as its reference. Use CI or "
+                "MCOptimizer."
             )
-        self._register_parent_method(parent_method)
-        return self
+        return super().__call__(parent_method)
 
-    def run(self):
+    def _startup(self):
         parent = self.parent_method
         if not parent.executed:
             parent.run()
@@ -155,25 +158,34 @@ class LNO_DSRG_MRPT3(Method):
                 f"{type(parent).__name__} span more than one irrep. Build the System "
                 "with symmetry=False."
             )
-        self.system = parent.system
-        self.mos = parent.mos.copy()
+        self._spaces = None
+        super()._startup()
 
-        logger.log_info1("\nLNO-DSRG-MRPT3: DSRG-MRPT2 in the full orbital space")
-        pt2 = _AmplitudePT2(
-            flow_param=self.flow_param,
-            frozen_core_orbitals=self.frozen_core_orbitals,
-            frozen_virtual_orbitals=self.frozen_virtual_orbitals,
-            cumulant_approximation=self.cumulant_approximation,
-        )(parent)
-        pt2.run()
-        self.mo_space = pt2.mo_space
-        self.E_pt2 = pt2.E_dsrg
+    def _reference_densities(self):
+        # kept for the clusters, which use the same reference
+        self._densities = super()._reference_densities()
+        return self._densities
 
-        spaces = self._cluster_spaces(pt2)
-        # the clusters need none of the full-space integrals and amplitudes
-        shared = _SharedData(pt2)
-        pt2.ints = pt2.T2 = None
+    def solve_dsrg(self, form_hbar=False):
+        if self._spaces is None:
+            self._spaces = self._cluster_spaces()
+        self.E_pt2 = super().solve_dsrg(form_hbar)
+        # the clusters transform their own integrals
+        self.ints["B"] = None
 
+        self.clusters = []
+        for cluster, hbar1, hbar2 in self._solve_clusters(form_hbar):
+            self.clusters.append(cluster)
+            if form_hbar:
+                self.hbar1 += hbar1
+                self.hbar2 += hbar2
+        logger.log_info1(f"\n  DSRG-MRPT2 energy: {self.E_pt2:.12f}")
+        return self.E_pt2 + sum(c.e_pt3 for c in self.clusters)
+
+    def _solve_clusters(self, form_hbar):
+        """Solve the clusters in parallel, and yield their results in order."""
+        shared = _SharedData(self, self._densities)
+        spaces = self._spaces
         nworkers, blas_limits = _parallel_setup(len(spaces))
         logger.log_info1(
             f"\nLNO-DSRG-MRPT3: {len(spaces)} clusters, {nworkers} at a time, core "
@@ -184,78 +196,77 @@ class LNO_DSRG_MRPT3(Method):
         )
         # Start the largest clusters first, so that none of them is left to run
         # alone at the end.
-        by_cost = sorted(spaces, key=lambda c: c.cost(pt2.nact), reverse=True)
-        self.clusters = []
+        by_cost = sorted(spaces, key=lambda c: c.cost(self.nact), reverse=True)
         with blas_limits, ThreadPoolExecutor(nworkers) as pool:
             futures = {
-                space.target: pool.submit(self._solve_cluster, pt2, shared, space)
+                space.target: pool.submit(self._solve_cluster, shared, space, form_hbar)
                 for space in by_cost
             }
             try:
                 for space in spaces:
-                    cluster = futures[space.target].result()
-                    self.clusters.append(cluster)
+                    result = futures[space.target].result()
+                    cluster = result[0]
                     label = "active" if cluster.target is None else cluster.target
                     logger.log_info1(
                         f"{label:>8} {cluster.ncore:>6d} {cluster.nvirt:>6d} "
                         f"{cluster.e_pt2:>18.12f} {cluster.e_pt3:>18.12f}"
                     )
+                    yield result
             except BaseException:
                 # don't solve the remaining clusters before raising
                 pool.shutdown(wait=False, cancel_futures=True)
                 raise
 
-        self.E_dsrg = self.E_pt2 + sum(c.e_pt3 for c in self.clusters)
-        self.E = self.E_dsrg
-        logger.log_info1(f"\n  DSRG-MRPT2 energy     : {self.E_pt2:.12f}")
-        logger.log_info1(f"  LNO-DSRG-MRPT3 energy : {self.E_dsrg:.12f}")
-        self.executed = True
-        return self
-
-    @staticmethod
-    def _localize_core(pt2):
+    def _localize_core(self):
         """The rotation from semicanonical to intrinsic bond core orbitals."""
-        if pt2.ncore == 0:
+        if self.ncore == 0:
             return np.eye(0)
-        iao = IAO.from_mos(pt2.system, pt2.mos, pt2.mo_space)
-        Q = iao.charge_matrices(pt2._C_semican[:, pt2.core])
+        iao = IAO.from_mos(self.system, self.mos, self.mo_space)
+        Q = iao.charge_matrices(self._C_semican[:, self.core])
         U, _, _ = pipek_mezey_rotation(Q, exponent=4, maxiter=200, g_tol=1e-7)
         return U
 
-    def _cluster_spaces(self, pt2):
-        """The natural orbitals of every cluster, the active one last."""
-        U_loc = self._localize_core(pt2)
+    def _cluster_spaces(self):
+        """The orbitals of every cluster, the active one last."""
+        U_loc = self._localize_core()
+        F = self.ints["F"]
+        V = {blk: self.ints["V"][blk] for blk in self.dsrg_helper.hp_2_small_labels}
+        _, T2, _ = self._build_tamps(F, V)
+        C_core = self._C_semican[:, self.core]
+        C_virt = self._C_semican[:, self.virt]
+
         spaces = []
-        for k, (D_core, D_virt) in enumerate(zip(*_lno_densities(pt2, U_loc))):
+        for k, (D_core, D_virt) in enumerate(zip(*_lno_densities(self, T2, U_loc))):
             W_virt, nvirt = _natural_orbitals(D_virt, self.virtual_cutoff)
             # A cluster needs a virtual orbital, even if none is above the cutoff.
-            nvirt = max(nvirt, min(1, pt2.nvirt))
-            if k == pt2.ncore:
+            nvirt = max(nvirt, min(1, self.nvirt))
+            if k == self.ncore:
                 target = None
                 W_core, ncore = _natural_orbitals(D_core, self.core_cutoff)
             else:
                 # natural orbitals of the core space orthogonal to the target
                 target, u = k, U_loc[:, k]
-                Q = np.linalg.qr(np.column_stack((u, np.eye(pt2.ncore))))[0][:, 1:]
+                Q = np.linalg.qr(np.column_stack((u, np.eye(self.ncore))))[0][:, 1:]
                 W, ncore = _natural_orbitals(Q.T @ D_core @ Q, self.core_cutoff)
                 W_core = np.column_stack((u, Q @ W))
                 ncore += 1
-            spaces.append(_ClusterSpace(target, W_core, ncore, W_virt, nvirt))
+            spaces.append(
+                _ClusterSpace(target, C_core @ W_core, ncore, C_virt @ W_virt, nvirt)
+            )
         return spaces
 
-    def _solve_cluster(self, pt2, shared, space):
+    def _solve_cluster(self, shared, space, form_hbar):
         """
-        The energies of one cluster.
+        The energies of one cluster, and its third-order part of hbar1 and hbar2.
 
-        Clusters run at the same time, so this only reads ``pt2`` and ``shared``.
+        Clusters run at the same time, so this must not modify ``self``, ``shared``
+        or ``space``.
         """
         # the retained orbitals come first in both spaces
-        ms = pt2.mo_space
-        contig = pt2.mos.permute(ms.orig_to_contig)
-        C = contig.C[0]
-        C_semican = pt2._C_semican
-        C[:, ms.core] = C_semican[:, pt2.core] @ space.W_core
-        C[:, ms.virt] = C_semican[:, pt2.virt] @ space.W_virt
+        ms = self.mo_space
+        contig = self.mos.permute(ms.orig_to_contig)
+        contig.C[0][:, ms.core] = space.C_core
+        contig.C[0][:, ms.virt] = space.C_virt
         orig = np.asarray(ms.orig_to_contig)
         mo_space = ms.update_frozen_orbitals(
             frozen_core_orbitals=sorted(
@@ -270,13 +281,13 @@ class LNO_DSRG_MRPT3(Method):
         solver = _ClusterMRPT3(
             flow_param=self.flow_param,
             cumulant_approximation=self.cumulant_approximation,
-        )(_TruncatedReference(pt2.system, mos, mo_space, self.parent_method.ci_solver))
+        )(_TruncatedReference(self.system, mos, mo_space, self.parent_method.ci_solver))
         solver.shared = shared
         if space.target is not None:
-            solver.C_target = C_semican[:, pt2.core] @ space.W_core[:, 0]
+            solver.C_target = space.C_core[:, 0]
         solver._startup()
-        solver.solve_dsrg()
-        return LNOCluster(
+        solver.solve_dsrg(form_hbar)
+        cluster = LNOCluster(
             target=space.target,
             ncore=space.ncore,
             nvirt=space.nvirt,
@@ -285,21 +296,28 @@ class LNO_DSRG_MRPT3(Method):
                 solver.e_dsrg_mrpt3_1 + solver.e_dsrg_mrpt3_2 + solver.e_dsrg_mrpt3_3
             ),
         )
+        if not form_hbar:
+            return cluster, None, None
+        # The semicanonical active orbitals of the cluster can differ from those
+        # here by signs, or by a rotation of degenerate orbitals.
+        U = self.Uactv.T @ solver.Uactv
+        return cluster, *rotate_active_ints(solver.hbar1, solver.hbar2, U)
 
 
 @dataclass
 class _ClusterSpace:
     """
-    The orbitals of a cluster in the full-space semicanonical basis.
+    The orbitals of a cluster.
 
-    The first ncore columns of W_core and nvirt columns of W_virt are retained.
-    The target, if any, is the first column of W_core.
+    C_core and C_virt hold all correlated core and virtual orbitals, of which the
+    cluster retains the first ncore and nvirt. The target, if any, is the first
+    core orbital.
     """
 
     target: int | None
-    W_core: NDArray
+    C_core: NDArray
     ncore: int
-    W_virt: NDArray
+    C_virt: NDArray
     nvirt: int
 
     def cost(self, nact):
@@ -309,18 +327,18 @@ class _ClusterSpace:
 
 class _SharedData:
     """
-    What every cluster would otherwise recompute for the unchanged reference.
+    What every cluster would otherwise recompute for the same reference.
 
     Computing it up front also keeps the CI solver and the AO integral engines
     out of the threads that solve the clusters.
     """
 
-    def __init__(self, pt2):
+    def __init__(self, pt2, densities):
         system, ms = pt2.system, pt2.mo_space
-        self.densities = pt2._reference_densities()
+        self.densities = densities
         self.S = system.ints_overlap()
         self.fock_ao = system.fock_builder.build_generalized_fock(
-            C_core=pt2._C[:, ms.docc], C_act=pt2._C[:, ms.actv], g1=self.densities[0]
+            C_core=pt2._C[:, ms.docc], C_act=pt2._C[:, ms.actv], g1=densities[0]
         )
         # the on-the-fly builder transforms integrals through buffers it reuses
         otf = isinstance(system.fock_builder, FockBuilderOTF)
@@ -343,19 +361,8 @@ def _parallel_setup(nclusters):
     return nworkers, threadpool_limits(nthreads // nworkers, user_api="blas")
 
 
-class _AmplitudePT2(DSRG_MRPT2):
-    """DSRG-MRPT2 that keeps the amplitude blocks it stores."""
-
-    T2 = None
-
-    def _build_tamps(self, F, V):
-        T1, T2, S2 = super()._build_tamps(F, V)
-        self.T2 = T2
-        return T1, T2, S2
-
-
 class _ClusterMRPT3(DSRG_MRPT3):
-    """DSRG-MRPT3 whose energies are those of one target of an LNO calculation."""
+    """DSRG-MRPT3 for one target of an LNO calculation."""
 
     C_target: NDArray | None = None
     shared: _SharedData | None = None
@@ -377,14 +384,19 @@ class _ClusterMRPT3(DSRG_MRPT3):
         with self.shared.b_lock:
             return super()._b_blocks(pairs)
 
+    def _compute_energy_pt2(self, form_hbar):
+        # the second-order part of hbar comes from the full orbital space
+        return super()._compute_energy_pt2(form_hbar=False)
+
 
 class _ProjectedDSRGHelper(_DSRGHelper):
     """
-    Contraction kernels whose energy is projected onto one core orbital.
+    Contraction kernels with their results projected onto one core orbital.
 
-    H_T_C0 is linear in the amplitudes, so projecting a core index of theirs
-    onto each orbital of a complete set in turn splits the energy exactly.
-    The other kernels, which build the operators, are left alone.
+    The energy and the active-space blocks of a commutator are linear in the
+    amplitudes, so projecting a core index of theirs onto each orbital of a
+    complete set in turn splits them exactly. The kernels that build the
+    intermediate operators are left alone.
     """
 
     def __init__(self, dsrg_obj, x):
@@ -393,13 +405,21 @@ class _ProjectedDSRGHelper(_DSRGHelper):
         super().__init__(dsrg_obj)
         self.x = x
 
-    def H_T_C0(self, F, V, T1, T2, S2, cumulants, scale=1.0, store_large=True):
-        T1, T2, S2 = (
-            {blk: self._project(blk, t) for blk, t in T.items()} for T in (T1, T2, S2)
-        )
-        return super().H_T_C0(
-            F, V, T1, T2, S2, cumulants, scale=scale, store_large=store_large
-        )
+    def H_T_C0(self, F, V, T1, T2, S2, cumulants, **kwargs):
+        return super().H_T_C0(F, V, *self._targets(T1, T2, S2), cumulants, **kwargs)
+
+    def H_T_C1_aa(self, C1, F, V, T1, T2, S2, cumulants, **kwargs):
+        T1, T2, S2 = self._targets(T1, T2, S2)
+        super().H_T_C1_aa(C1, F, V, T1, T2, S2, cumulants, **kwargs)
+
+    def H_T_C2_aaaa(self, C2, F, V, T1, T2, S2, cumulants, **kwargs):
+        T1, T2, S2 = self._targets(T1, T2, S2)
+        super().H_T_C2_aaaa(C2, F, V, T1, T2, S2, cumulants, **kwargs)
+
+    def _targets(self, *amplitudes):
+        return [
+            {blk: self._project(blk, t) for blk, t in T.items()} for T in amplitudes
+        ]
 
     def _project(self, blk, t):
         # the hole indices come first
@@ -427,7 +447,7 @@ def _natural_orbitals(D, cutoff):
     return W[:, ::-1], nkeep
 
 
-def _lno_densities(pt2, U):
+def _lno_densities(pt2, T2, U):
     """
     Core and virtual densities of the first-order amplitudes of each target.
 
@@ -437,8 +457,10 @@ def _lno_densities(pt2, U):
 
     Parameters
     ----------
-    pt2 : _AmplitudePT2
-        The DSRG-MRPT2 calculation, after run().
+    pt2 : DSRG_MRPT2
+        The DSRG-MRPT2 calculation, with its integrals.
+    T2 : dict[str, NDArray]
+        The first-order amplitudes of the blocks that DSRG-MRPT2 stores.
     U : NDArray
         The localized core orbitals in the semicanonical ones, shape (nc, nc).
 
@@ -450,7 +472,6 @@ def _lno_densities(pt2, U):
         indices.
     """
     nc, na, nv = pt2.ncore, pt2.nact, pt2.nvirt
-    T2 = pt2.T2
     B_cv, B_ca, B_va = (pt2.ints["B"][blk] for blk in ("cv", "ca", "va"))
     e_c, e_a, e_v = (pt2.ints["eps"][x] for x in "cav")
     D_core = np.zeros((nc + 1, nc, nc))

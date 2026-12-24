@@ -43,7 +43,7 @@ Here is a (non-exhaustive) list of the current capabilities of Forte2:
   * Non-relativistic DSRG-MRPT2 with reference relaxation and state-averaging [8]_
   * Non-relativistic DSRG-MRPT3 with reference relaxation and state-averaging [12]_
   * Frozen natural orbitals (FNOs) for non-relativistic DSRG-MRPT2 and DSRG-MRPT3, with a second-order truncation correction [18]_
-  * Local natural orbital (LNO) DSRG-MRPT3 energies without reference relaxation, for non-relativistic references without point-group symmetry
+  * Local natural orbital (LNO) DSRG-MRPT3 with reference relaxation and state-averaging, for non-relativistic references without point-group symmetry
   * Two-component relativistic DSRG-MRPT2 with reference relaxation and state-averaging [13]_
   * Non-relativistic (Q)DSRG with cumulant truncation for quantum-ready effective Hamiltonians [15]_, including λ₂-DSRG-MRPT2 [16]_
   

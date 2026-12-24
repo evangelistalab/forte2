@@ -4,7 +4,7 @@ import pytest
 from forte2 import CISolver, MCOptimizer, RHF, State, System
 from forte2.dsrg import DSRG_FNO, DSRG_MRPT2, DSRG_MRPT3, LNO_DSRG_MRPT3
 from forte2.dsrg import dsrg_lno
-from forte2.dsrg.dsrg_lno import _AmplitudePT2, _lno_densities
+from forte2.dsrg.dsrg_lno import _lno_densities
 from forte2.helpers.comparisons import approx, approx_abs, approx_vtight
 from forte2.jkbuilder.jkbuilder import FockBuilderOTF
 
@@ -103,14 +103,100 @@ def test_lno_mrpt3_truncation():
     assert sizes[0] < sizes[1] < sizes[2]
 
 
+def _assert_same_relaxation(lno, pt3):
+    assert lno.converged == pt3.converged
+    assert lno.relax_energies == approx(pt3.relax_energies)
+    assert lno.E_relaxed_ref == approx(pt3.E_relaxed_ref)
+    assert lno.relax_eigvals == approx(pt3.relax_eigvals)
+    # After the first relaxation, the CI convergence limits how well the references,
+    # and with them the effective Hamiltonians, of two calculations agree.
+    if lno.relax_reference == "once":
+        assert lno.hbar.hbar0 == approx_abs(pt3.hbar.hbar0, 1e-10)
+        assert lno.hbar.hbar1 == approx_abs(pt3.hbar.hbar1, 1e-10)
+        assert lno.hbar.hbar2 == approx_abs(pt3.hbar.hbar2, 1e-10)
+
+
+@pytest.mark.parametrize("relax", ["once", "twice", "iterate"])
+def test_lno_relaxation_untruncated(relax):
+    """Zero cutoffs reproduce every step of the DSRG-MRPT3 relaxation."""
+    options = dict(flow_param=1.0, frozen_core_orbitals=2, relax_reference=relax)
+    mc = _ch2o_reference()
+    pt3 = DSRG_MRPT3(**options)(mc)
+    pt3.run()
+    lno = LNO_DSRG_MRPT3(core_cutoff=0, virtual_cutoff=0, **options)(mc)
+    lno.run()
+    _assert_same_relaxation(lno, pt3)
+
+
+@pytest.mark.parametrize("relax", ["once", "twice"])
+@pytest.mark.parametrize("cumulants", ["full", "2p-qdsrg", "2-qdsrg"])
+def test_lno_relaxation_untruncated_sa(cumulants, relax):
+    """The same, state-averaged over spins with degenerate active orbitals."""
+    states = [
+        State(nel=14, multiplicity=1, ms=0.0),
+        State(nel=14, multiplicity=3, ms=0.0),
+    ]
+    mc = _n2_reference(states=states, nroots=[2, 1])
+    options = dict(
+        flow_param=1.0,
+        frozen_core_orbitals=2,
+        relax_reference=relax,
+        cumulant_approximation=cumulants,
+    )
+    pt3 = DSRG_MRPT3(**options)(mc)
+    pt3.run()
+    lno = LNO_DSRG_MRPT3(core_cutoff=0, virtual_cutoff=0, **options)(mc)
+    lno.run()
+    _assert_same_relaxation(lno, pt3)
+
+
+def test_lno_relaxation_truncated():
+    """Truncated clusters keep their orbitals, so the relaxation converges."""
+    options = dict(
+        flow_param=0.5,
+        frozen_core_orbitals=2,
+        relax_reference="iterate",
+        relax_maxiter=15,
+        relax_tol=1e-9,
+    )
+    mc = _ch2o_reference()
+    pt3 = DSRG_MRPT3(**options)(mc)
+    pt3.run()
+
+    errors = []
+    for core_cutoff, virtual_cutoff in ((1e-4, 1e-5), (1e-5, 1e-6)):
+        lno = LNO_DSRG_MRPT3(
+            core_cutoff=core_cutoff, virtual_cutoff=virtual_cutoff, **options
+        )(mc)
+        lno.run()
+        assert lno.converged
+        assert lno.E_dsrg == approx_vtight(lno.E_relaxed_ref)
+        hbar1, hbar2 = lno.hbar.hbar1, lno.hbar.hbar2
+        assert hbar1 == approx_vtight(hbar1.T)
+        assert hbar2 == approx_vtight(hbar2.transpose(2, 3, 0, 1))
+        assert hbar2 == approx_vtight(hbar2.transpose(1, 0, 3, 2))
+        errors.append(abs(lno.E_relaxed_ref - pt3.E_relaxed_ref))
+    assert errors[0] > errors[1]
+    assert errors[1] < 1e-4
+
+    # a second run starts over from the unrelaxed reference
+    energies, sizes = lno.relax_energies, [c.nvirt for c in lno.clusters]
+    lno.run()
+    assert lno.relax_energies == approx_vtight(energies)
+    assert [c.nvirt for c in lno.clusters] == sizes
+
+
 def test_lno_densities():
     """The streamed densities match those of the full amplitude tensors."""
     mc = _ch2o_reference()
-    pt2 = _AmplitudePT2(flow_param=0.5, frozen_core_orbitals=2)(mc)
-    pt2.run()
+    mc.run()
+    pt2 = DSRG_MRPT2(flow_param=0.5, frozen_core_orbitals=2)(mc)
+    pt2._startup()
+    V = {blk: pt2.ints["V"][blk] for blk in pt2.dsrg_helper.hp_2_small_labels}
+    _, T2, _ = pt2._build_tamps(pt2.ints["F"], V)
     nc, na, nv = pt2.ncore, pt2.nact, pt2.nvirt
     U = np.linalg.qr(np.random.default_rng(0).normal(size=(nc, nc)))[0]
-    D_core, D_virt = _lno_densities(pt2, U)
+    D_core, D_virt = _lno_densities(pt2, T2, U)
 
     # T2[ijab] with i, j in core + active and a, b in active + virtual
     C, eps = pt2._C_semican, pt2.eps
@@ -173,10 +259,10 @@ def test_lno_cluster_failure(monkeypatch):
     monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
     solve = LNO_DSRG_MRPT3._solve_cluster
 
-    def fail_for_one(self, pt2, shared, space):
+    def fail_for_one(self, shared, space, form_hbar):
         if space.target == 1:
             raise RuntimeError("cluster failed")
-        return solve(self, pt2, shared, space)
+        return solve(self, shared, space, form_hbar)
 
     monkeypatch.setattr(LNO_DSRG_MRPT3, "_solve_cluster", fail_for_one)
     lno = LNO_DSRG_MRPT3(frozen_core_orbitals=2)(_n2_reference())
@@ -217,7 +303,11 @@ def test_lno_invalid_input():
         LNO_DSRG_MRPT3(virtual_cutoff=-1e-6)
     with pytest.raises(ValueError, match="cumulant_approximation"):
         LNO_DSRG_MRPT3(cumulant_approximation="3-qdsrg")
+    with pytest.raises(ValueError, match="1-RDM"):
+        LNO_DSRG_MRPT3(do_compute_1rdm_vv=True)
     mc = _n2_reference()
+    with pytest.raises(TypeError, match="DSRG_MRPT2"):
+        LNO_DSRG_MRPT3()(DSRG_MRPT2()(mc))
     with pytest.raises(TypeError, match="DSRG_FNO"):
         LNO_DSRG_MRPT3()(DSRG_FNO(num_virtuals=5)(mc))
     with pytest.raises(ValueError, match="symmetry=False"):

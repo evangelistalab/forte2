@@ -179,7 +179,7 @@ interface: **libint2** (always) and **libcint** (`USE_LIBCINT=ON` by default). `
   forte2 never installs; `forte2.dmrg.BLOCK2_AVAILABLE` gates the tests.
 - `determinant` / `sparse` — determinant & bit-string representations, Slater rules, `SparseOperator`/`SparseState`.
 - `mcopt` — MCSCF/CASSCF/GASSCF optimizer, exposed as `forte2.MCOptimizer` (not `MCSCF`).
-- `dsrg` — spin-adapted DSRG-MRPT2 and DSRG-MRPT3, relativistic DSRG-MRPT2, `DSRG_FNO` (frozen natural orbitals that truncate the virtual space for a downstream DSRG method), and `LNO_DSRG_MRPT3` (local natural orbital energies: one canonical DSRG-MRPT3 solve per localized core orbital, with only `H_T_C0` projected).
+- `dsrg` — spin-adapted DSRG-MRPT2 and DSRG-MRPT3, relativistic DSRG-MRPT2, `DSRG_FNO` (frozen natural orbitals that truncate the virtual space for a downstream DSRG method), and `LNO_DSRG_MRPT3` (local natural orbital DSRG-MRPT3: extends `DSRG_MRPT2`, adding the third-order terms of one canonical DSRG-MRPT3 solve per localized core orbital, with only the `H_T_*` kernels projected).
 - `x2c` — exact two-component relativistic transform (`sf` scalar, `so` spin-orbit); gated by `System.x2c.x2c_type` (`System.x2c` is always an `X2CParams`; `X2CParams()` means no X2C).
 - `orbitals` — AVAS, ASET embedding, IAO and Löwdin/Mulliken orbital charges (`orbital_charges.py`), `Localizer` (Pipek-Mezey/IBO localization of orbital sets), semicanonicalizer, cube generation, `SpinorUpcaster`.
 - `props`, `gradients`, `optimize` — 1e-properties/populations; DF-based analytic gradients plus
