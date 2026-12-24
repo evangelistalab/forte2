@@ -106,3 +106,6 @@ The effective count is printed at ``import forte2``.
 If the environment variable ``FORTE_NUM_THREADS_OVERRIDE`` is set, Forte2 uses that count.
 Otherwise, it uses the smallest of the logical CPU count, the CPU affinity mask, and ``OMP_NUM_THREADS``, ``OMP_THREAD_LIMIT``, and ``SLURM_CPUS_PER_TASK`` where they are set.
 The logical CPU count includes hyperthreads.
+
+``LNO_DSRG_MRPT3`` solves as many clusters at the same time as this count, which needs the optional package ``threadpoolctl``.
+Each running cluster holds its own integrals and amplitudes, so lower the count if memory is short.

@@ -3,8 +3,10 @@ import pytest
 
 from forte2 import CISolver, MCOptimizer, RHF, State, System
 from forte2.dsrg import DSRG_FNO, DSRG_MRPT2, DSRG_MRPT3, LNO_DSRG_MRPT3
+from forte2.dsrg import dsrg_lno
 from forte2.dsrg.dsrg_lno import _AmplitudePT2, _lno_densities
-from forte2.helpers.comparisons import approx, approx_abs
+from forte2.helpers.comparisons import approx, approx_abs, approx_vtight
+from forte2.jkbuilder.jkbuilder import FockBuilderOTF
 
 N2_XYZ = "N 0.0 0.0 0.000\nN 0.0 0.0 2.074"
 
@@ -36,13 +38,14 @@ def _n2_reference(symmetry=False, states=None, nroots=1):
     return MCOptimizer(ci_solver, e_tol=1e-10, g_tol=1e-8)(rhf)
 
 
-def _ch2o_reference():
+def _ch2o_reference(**system_options):
     system = System(
         xyz=CH2O_XYZ,
         basis_set="cc-pVDZ",
         auxiliary_basis_set="cc-pVTZ-JKFIT",
         minao_basis_set="cc-pvtz-minao",
         symmetry=False,
+        **system_options,
     )
     rhf = RHF(charge=0, e_tol=1e-12)(system)
     ci_solver = CISolver(
@@ -135,6 +138,58 @@ def test_lno_densities():
     Dc = 2 * np.einsum("ijab,ikab->ijk", T_c, T_c, optimize=True)
     assert D_virt[:nc] == approx_abs(Dv, 1e-10)
     assert D_core[:nc] == approx_abs(Dc, 1e-10)
+
+
+def _needs_threadpoolctl():
+    if dsrg_lno.threadpool_limits is None:
+        pytest.skip("threadpoolctl is not installed")
+
+
+@pytest.mark.parametrize("on_the_fly", [False, True])
+def test_lno_parallel_clusters(monkeypatch, on_the_fly):
+    """Clusters solved at the same time give the same energies as one by one."""
+    _needs_threadpoolctl()
+    # too little memory for the B tensor makes the builder reuse scratch buffers
+    mc = _ch2o_reference(**({"jk_mem_thres_mb": 2} if on_the_fly else {}))
+    mc.run()
+    assert isinstance(mc.system.fock_builder, FockBuilderOTF) == on_the_fly
+
+    energies = []
+    for nthreads in (1, 4):
+        monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", str(nthreads))
+        assert dsrg_lno._parallel_setup(5)[0] == nthreads
+        lno = LNO_DSRG_MRPT3(
+            frozen_core_orbitals=2, core_cutoff=1e-4, virtual_cutoff=1e-5
+        )(mc)
+        lno.run()
+        assert [c.target for c in lno.clusters] == [0, 1, 2, 3, None]
+        energies.append([(c.e_pt2, c.e_pt3) for c in lno.clusters])
+    assert np.array(energies[1]) == approx_vtight(np.array(energies[0]))
+
+
+def test_lno_cluster_failure(monkeypatch):
+    """An error in one cluster reaches the caller."""
+    _needs_threadpoolctl()
+    monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
+    solve = LNO_DSRG_MRPT3._solve_cluster
+
+    def fail_for_one(self, pt2, shared, space):
+        if space.target == 1:
+            raise RuntimeError("cluster failed")
+        return solve(self, pt2, shared, space)
+
+    monkeypatch.setattr(LNO_DSRG_MRPT3, "_solve_cluster", fail_for_one)
+    lno = LNO_DSRG_MRPT3(frozen_core_orbitals=2)(_n2_reference())
+    with pytest.raises(RuntimeError, match="cluster failed"):
+        lno.run()
+    assert not lno.executed
+
+
+def test_lno_without_threadpoolctl(monkeypatch):
+    """Without control over BLAS threads, clusters run one at a time."""
+    monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
+    monkeypatch.setattr(dsrg_lno, "threadpool_limits", None)
+    assert dsrg_lno._parallel_setup(5)[0] == 1
 
 
 def test_lno_all_orbitals_discarded():

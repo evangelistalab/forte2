@@ -23,3 +23,4 @@ dependencies:
     - libint-cxx-devel=2.14.1
     - regex
     - basis_set_exchange
+    - threadpoolctl

@@ -1,10 +1,20 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from threading import Lock
 
 import numpy as np
 from numpy.typing import NDArray
 
+try:
+    from threadpoolctl import threadpool_limits
+except ImportError:
+    threadpool_limits = None
+
 from forte2.base_classes import Method
 from forte2.helpers import logger
+from forte2.jkbuilder.jkbuilder import FockBuilderOTF
+from forte2.lib import cpp_helpers
 from forte2.orbitals.orbital_charges import IAO
 from forte2.orbitals.pipek_mezey import pipek_mezey_rotation
 from forte2.state import MOSpace
@@ -94,6 +104,11 @@ class LNO_DSRG_MRPT3(Method):
     T_{ik}^{ab}` of the first-order amplitudes, with :math:`i` localized. They
     leave out the exchange terms and active-space cumulants of the
     DSRG-MRPT2 1-RDM, which keeps them positive semidefinite.
+
+    With the optional package threadpoolctl, as many clusters run at the same time
+    as Forte2 has threads, and BLAS threads share what is left. Every running
+    cluster holds its own integrals and amplitudes, so fewer threads also need less
+    memory. Without threadpoolctl, the clusters run one after another.
     """
 
     flow_param: float = 0.5
@@ -154,28 +169,41 @@ class LNO_DSRG_MRPT3(Method):
         self.mo_space = pt2.mo_space
         self.E_pt2 = pt2.E_dsrg
 
-        U_loc = self._localize_core(pt2)
-        D_core, D_virt = _lno_densities(pt2, U_loc)
-        # the clusters rebuild the integrals they need
+        spaces = self._cluster_spaces(pt2)
+        # the clusters need none of the full-space integrals and amplitudes
+        shared = _SharedData(pt2)
         pt2.ints = pt2.T2 = None
 
+        nworkers, blas_limits = _parallel_setup(len(spaces))
         logger.log_info1(
-            f"\nLNO-DSRG-MRPT3: {pt2.ncore + 1} clusters, core cutoff "
-            f"{self.core_cutoff:.1e}, virtual cutoff {self.virtual_cutoff:.1e}"
+            f"\nLNO-DSRG-MRPT3: {len(spaces)} clusters, {nworkers} at a time, core "
+            f"cutoff {self.core_cutoff:.1e}, virtual cutoff {self.virtual_cutoff:.1e}"
         )
         logger.log_info1(
             f"{'target':>8} {'ncore':>6} {'nvirt':>6} {'E(PT2)':>18} {'E(PT3 terms)':>18}"
         )
+        # Start the largest clusters first, so that none of them is left to run
+        # alone at the end.
+        by_cost = sorted(spaces, key=lambda c: c.cost(pt2.nact), reverse=True)
         self.clusters = []
-        for k in range(pt2.ncore + 1):
-            u = U_loc[:, k] if k < pt2.ncore else None
-            cluster = self._solve_cluster(pt2, k, u, D_core[k], D_virt[k])
-            self.clusters.append(cluster)
-            label = "active" if u is None else k
-            logger.log_info1(
-                f"{label:>8} {cluster.ncore:>6d} {cluster.nvirt:>6d} "
-                f"{cluster.e_pt2:>18.12f} {cluster.e_pt3:>18.12f}"
-            )
+        with blas_limits, ThreadPoolExecutor(nworkers) as pool:
+            futures = {
+                space.target: pool.submit(self._solve_cluster, pt2, shared, space)
+                for space in by_cost
+            }
+            try:
+                for space in spaces:
+                    cluster = futures[space.target].result()
+                    self.clusters.append(cluster)
+                    label = "active" if cluster.target is None else cluster.target
+                    logger.log_info1(
+                        f"{label:>8} {cluster.ncore:>6d} {cluster.nvirt:>6d} "
+                        f"{cluster.e_pt2:>18.12f} {cluster.e_pt3:>18.12f}"
+                    )
+            except BaseException:
+                # don't solve the remaining clusters before raising
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
 
         self.E_dsrg = self.E_pt2 + sum(c.e_pt3 for c in self.clusters)
         self.E = self.E_dsrg
@@ -194,34 +222,47 @@ class LNO_DSRG_MRPT3(Method):
         U, _, _ = pipek_mezey_rotation(Q, exponent=4, maxiter=200, g_tol=1e-7)
         return U
 
-    def _solve_cluster(self, pt2, k, u, D_core, D_virt):
-        """Third-order energy of target k, with core coefficients u (None if active)."""
-        W_virt, nvirt = _natural_orbitals(D_virt, self.virtual_cutoff)
-        # A cluster needs a virtual orbital, even if none is above the cutoff.
-        nvirt = max(nvirt, min(1, pt2.nvirt))
-        if u is None:
-            W_core, ncore = _natural_orbitals(D_core, self.core_cutoff)
-        else:
-            # natural orbitals of the core space orthogonal to the target
-            Q = np.linalg.qr(np.column_stack((u, np.eye(pt2.ncore))))[0][:, 1:]
-            W, ncore = _natural_orbitals(Q.T @ D_core @ Q, self.core_cutoff)
-            W_core = np.column_stack((u, Q @ W))
-            ncore += 1
+    def _cluster_spaces(self, pt2):
+        """The natural orbitals of every cluster, the active one last."""
+        U_loc = self._localize_core(pt2)
+        spaces = []
+        for k, (D_core, D_virt) in enumerate(zip(*_lno_densities(pt2, U_loc))):
+            W_virt, nvirt = _natural_orbitals(D_virt, self.virtual_cutoff)
+            # A cluster needs a virtual orbital, even if none is above the cutoff.
+            nvirt = max(nvirt, min(1, pt2.nvirt))
+            if k == pt2.ncore:
+                target = None
+                W_core, ncore = _natural_orbitals(D_core, self.core_cutoff)
+            else:
+                # natural orbitals of the core space orthogonal to the target
+                target, u = k, U_loc[:, k]
+                Q = np.linalg.qr(np.column_stack((u, np.eye(pt2.ncore))))[0][:, 1:]
+                W, ncore = _natural_orbitals(Q.T @ D_core @ Q, self.core_cutoff)
+                W_core = np.column_stack((u, Q @ W))
+                ncore += 1
+            spaces.append(_ClusterSpace(target, W_core, ncore, W_virt, nvirt))
+        return spaces
 
+    def _solve_cluster(self, pt2, shared, space):
+        """
+        The energies of one cluster.
+
+        Clusters run at the same time, so this only reads ``pt2`` and ``shared``.
+        """
         # the retained orbitals come first in both spaces
         ms = pt2.mo_space
         contig = pt2.mos.permute(ms.orig_to_contig)
         C = contig.C[0]
         C_semican = pt2._C_semican
-        C[:, ms.core] = C_semican[:, pt2.core] @ W_core
-        C[:, ms.virt] = C_semican[:, pt2.virt] @ W_virt
+        C[:, ms.core] = C_semican[:, pt2.core] @ space.W_core
+        C[:, ms.virt] = C_semican[:, pt2.virt] @ space.W_virt
         orig = np.asarray(ms.orig_to_contig)
         mo_space = ms.update_frozen_orbitals(
             frozen_core_orbitals=sorted(
-                ms.frozen_core_orbitals + orig[ms.core][ncore:].tolist()
+                ms.frozen_core_orbitals + orig[ms.core][space.ncore :].tolist()
             ),
             frozen_virtual_orbitals=sorted(
-                ms.frozen_virtual_orbitals + orig[ms.virt][nvirt:].tolist()
+                ms.frozen_virtual_orbitals + orig[ms.virt][space.nvirt :].tolist()
             ),
         )
         mos = contig.permute(ms.contig_to_orig)
@@ -230,18 +271,76 @@ class LNO_DSRG_MRPT3(Method):
             flow_param=self.flow_param,
             cumulant_approximation=self.cumulant_approximation,
         )(_TruncatedReference(pt2.system, mos, mo_space, self.parent_method.ci_solver))
-        solver.C_target = None if u is None else C_semican[:, pt2.core] @ u
+        solver.shared = shared
+        if space.target is not None:
+            solver.C_target = C_semican[:, pt2.core] @ space.W_core[:, 0]
         solver._startup()
         solver.solve_dsrg()
         return LNOCluster(
-            target=None if u is None else k,
-            ncore=ncore,
-            nvirt=nvirt,
+            target=space.target,
+            ncore=space.ncore,
+            nvirt=space.nvirt,
             e_pt2=float(solver.e_dsrg_mrpt2),
             e_pt3=float(
                 solver.e_dsrg_mrpt3_1 + solver.e_dsrg_mrpt3_2 + solver.e_dsrg_mrpt3_3
             ),
         )
+
+
+@dataclass
+class _ClusterSpace:
+    """
+    The orbitals of a cluster in the full-space semicanonical basis.
+
+    The first ncore columns of W_core and nvirt columns of W_virt are retained.
+    The target, if any, is the first column of W_core.
+    """
+
+    target: int | None
+    W_core: NDArray
+    ncore: int
+    W_virt: NDArray
+    nvirt: int
+
+    def cost(self, nact):
+        """The scaling of the particle-particle ladder, up to a constant."""
+        return (self.ncore + nact) ** 2 * self.nvirt**3
+
+
+class _SharedData:
+    """
+    What every cluster would otherwise recompute for the unchanged reference.
+
+    Computing it up front also keeps the CI solver and the AO integral engines
+    out of the threads that solve the clusters.
+    """
+
+    def __init__(self, pt2):
+        system, ms = pt2.system, pt2.mo_space
+        self.densities = pt2._reference_densities()
+        self.S = system.ints_overlap()
+        self.fock_ao = system.fock_builder.build_generalized_fock(
+            C_core=pt2._C[:, ms.docc], C_act=pt2._C[:, ms.actv], g1=self.densities[0]
+        )
+        # the on-the-fly builder transforms integrals through buffers it reuses
+        otf = isinstance(system.fock_builder, FockBuilderOTF)
+        self.b_lock = Lock() if otf else nullcontext()
+
+
+def _parallel_setup(nclusters):
+    """The number of clusters to run at a time, and a context that limits BLAS."""
+    nthreads = cpp_helpers.get_num_threads()
+    if threadpool_limits is None:
+        if nthreads > 1:
+            logger.log_warning(
+                "LNO-DSRG-MRPT3 runs one cluster at a time. Install threadpoolctl to "
+                "run them in parallel."
+            )
+        return 1, nullcontext()
+    nworkers = min(nthreads, nclusters)
+    if nworkers == 1:
+        return 1, nullcontext()
+    return nworkers, threadpool_limits(nthreads // nworkers, user_api="blas")
 
 
 class _AmplitudePT2(DSRG_MRPT2):
@@ -259,15 +358,24 @@ class _ClusterMRPT3(DSRG_MRPT3):
     """DSRG-MRPT3 whose energies are those of one target of an LNO calculation."""
 
     C_target: NDArray | None = None
+    shared: _SharedData | None = None
 
     def get_integrals(self):
+        fock_ao = self.shared.fock_ao
+        self.semicanonicalizer._build_fock = lambda g1, C: C.T @ fock_ao @ C
         ints, cumulants = super().get_integrals()
         x = None
         if self.C_target is not None:
-            S = self.system.ints_overlap()
-            x = self._C_semican[:, self.core].T @ S @ self.C_target
+            x = self._C_semican[:, self.core].T @ self.shared.S @ self.C_target
         self.dsrg_helper = _ProjectedDSRGHelper(self, x)
         return ints, cumulants
+
+    def _reference_densities(self):
+        return self.shared.densities
+
+    def _b_blocks(self, pairs):
+        with self.shared.b_lock:
+            return super()._b_blocks(pairs)
 
 
 class _ProjectedDSRGHelper(_DSRGHelper):
