@@ -77,9 +77,10 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     core_cutoff : float, optional, default=1e-5
         Keep the core natural orbitals with an occupation number (of holes) of at
         least this value.
-    virtual_cutoff : float, optional, default=1e-6
+    virtual_cutoff : float, optional, default=1e-5
         Keep the virtual natural orbitals with an occupation number of at least
-        this value. Zero cutoffs reproduce DSRG-MRPT3.
+        this value. The default suits energy differences. Use 1e-6 for total
+        energies. Zero cutoffs reproduce DSRG-MRPT3.
     relax_reference, relax_maxiter, relax_tol : optional
         The reference relaxation options, as for `DSRG_MRPT3`.
     frozen_core_orbitals, frozen_virtual_orbitals : int | list[int], optional
@@ -121,7 +122,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     """
 
     core_cutoff: float = 1e-5
-    virtual_cutoff: float = 1e-6
+    virtual_cutoff: float = 1e-5
 
     clusters: list[LNOCluster] = field(init=False, default_factory=list)
 
@@ -322,7 +323,11 @@ class _ClusterSpace:
 
     def cost(self, nact):
         """The scaling of the particle-particle ladder, up to a constant."""
-        return (self.ncore + nact) ** 2 * self.nvirt**3
+        if self.target is None:
+            pairs = nact**2
+        else:
+            pairs = self.ncore * (self.ncore + 2 * nact)
+        return pairs * self.nvirt**3
 
 
 class _SharedData:
@@ -396,7 +401,7 @@ class _ProjectedDSRGHelper(_DSRGHelper):
     The energy and the active-space blocks of a commutator are linear in the
     amplitudes, so projecting a core index of theirs onto each orbital of a
     complete set in turn splits them exactly. The kernels that build the
-    intermediate operators are left alone.
+    intermediate operators are left alone, except to skip what is never read.
     """
 
     def __init__(self, dsrg_obj, x):
@@ -416,21 +421,32 @@ class _ProjectedDSRGHelper(_DSRGHelper):
         T1, T2, S2 = self._targets(T1, T2, S2)
         super().H_T_C2_aaaa(C2, F, V, T1, T2, S2, cumulants, **kwargs)
 
+    def H2_T2_C2_non_od_large(self, C2, *args, **kwargs):
+        # The third-order commutators, which this kernel contributes to, are only
+        # contracted with projected amplitudes, block by block. Leave out their
+        # blocks that meet no such amplitudes.
+        C2 = {blk: C for blk, C in C2.items() if self._is_target(blk)}
+        super().H2_T2_C2_non_od_large(C2, *args, **kwargs)
+
+    def _is_target(self, blk):
+        """Whether the projected amplitudes have this block."""
+        # the hole indices come first
+        has_core = "c" in blk[: len(blk) // 2]
+        return has_core == (self.x is not None)
+
     def _targets(self, *amplitudes):
         return [
             {blk: self._project(blk, t) for blk, t in T.items()} for T in amplitudes
         ]
 
     def _project(self, blk, t):
-        # the hole indices come first
-        ncore = blk[: len(blk) // 2].count("c")
-        if self.x is None:
-            return t if ncore == 0 else np.zeros_like(t)
-        if ncore == 0:
+        if not self._is_target(blk):
             return np.zeros_like(t)
+        if self.x is None:
+            return t
         P = np.outer(self.x, self.x)
         first = np.tensordot(P, t, axes=(1, 0))
-        if ncore == 1:
+        if blk[: len(blk) // 2].count("c") == 1:
             return first
         # both core indices share the pair energy, which keeps the pair
         # symmetry T2[ijab] = T2[jiba] that the kernels assume

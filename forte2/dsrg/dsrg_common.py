@@ -1309,7 +1309,9 @@ class _DSRGHelper:
         #     sum_Q B[Q,x,c] (T_pair . B[Q])[.., d],
         # so it runs pair by pair as two GEMMs over a chunk of the auxiliary
         # index, straight out of the stored three-index blocks: the virtual-
-        # cubed and virtual-quartic integrals are never formed.
+        # cubed and virtual-quartic integrals are never formed. Blocks missing
+        # from C2 are skipped: those with core holes, or those without.
+        with_core, without_core = "ccvv" in C2, "aavv" in C2
         g1 = cumulants['gamma1']
         nc, na, nv = self.ncore, self.nact, self.nvirt
         Bvv, Bav = B['vv'], B['av']
@@ -1359,7 +1361,7 @@ class _DSRGHelper:
 
             # C2["ccvv"] += scale * +1.000 * einsum('abcd,ijab->ijcd', V['vvvv'], T2['ccvv'])
             # T2[ij] = T2[ji]^T, so the ladder of the ji pair is the transpose
-            for i in range(nc):
+            for i in range(nc if with_core else 0):
                 for j in range(i, nc):
                     R = ladder(T2['ccvv'][i, j])
                     C2["ccvv"][i, j] += scale * R
@@ -1367,7 +1369,7 @@ class _DSRGHelper:
                         C2["ccvv"][j, i] += scale * R.T
 
             # C2["aavv"] += scale * +1.000 * einsum('abcd,uvab->uvcd', V['vvvv'], T2['aavv'])
-            for u in range(na):
+            for u in range(na if without_core else 0):
                 for v in range(u, na):
                     R = ladder(T2['aavv'][u, v])
                     C2["aavv"][u, v] += scale * R
@@ -1375,7 +1377,7 @@ class _DSRGHelper:
                         C2["aavv"][v, u] += scale * R.T
 
             # C2["cavv"] += scale * +1.000 * einsum('abcd,iuab->iucd', V['vvvv'], T2['cavv'])
-            for i in range(nc):
+            for i in range(nc if with_core else 0):
                 for v in range(na):
                     C2["cavv"][i, v] += scale * ladder(T2['cavv'][i, v])
 
@@ -1383,7 +1385,7 @@ class _DSRGHelper:
             # C2["cavv"] += scale * +1.000 * einsum('uabc,ivau->ivcb', V['avvv'], U_cava)
             # C2["caav"] += scale * +1.000 * einsum('uabc,ivbc->ivua', V['avvv'], T2['cavv'])
             # C2["cava"] += scale * +1.000 * einsum('uabc,ivcb->ivau', V['avvv'], T2['cavv'])
-            for i in range(nc):
+            for i in range(nc if with_core else 0):
                 T = T2['cavv'][i]
                 R = avvv_one(U_caav[i])
                 R += avvv_one(U_cava[i].transpose(0, 2, 1)).transpose(0, 2, 1)
@@ -1394,19 +1396,21 @@ class _DSRGHelper:
             # C2["ccav"] += scale * +1.000 * einsum('uabc,ijbc->ijua', V['avvv'], T2['ccvv'])
             # C2["ccvv"] += scale * +1.000 * einsum('uabc,ijua->ijbc', V['avvv'], U_ccav)
             # C2["ccvv"] += scale * +1.000 * einsum('uabc,ijua->jicb', V['avvv'], U_ccav)
-            for i in range(nc):
+            for i in range(nc if with_core else 0):
                 C2["ccav"][i] += scale * avvv_two(T2['ccvv'][i])
                 R_ccvv[i] += avvv_one(U_ccav[i])
 
             # C2["aaav"] += scale * +1.000 * einsum('uabc,vwbc->vwua', V['avvv'], T2['aavv'])
             # C2["aavv"] += scale * +1.000 * einsum('uabc,vwua->vwbc', V['avvv'], U_aaav)
             # C2["aavv"] += scale * +1.000 * einsum('uabc,vwua->wvcb', V['avvv'], U_aaav)
-            for u in range(na):
+            for u in range(na if without_core else 0):
                 C2["aaav"][u] += scale * avvv_two(T2['aavv'][u])
                 R_aavv[u] += avvv_one(U_aaav[u])
 
-        R_ccvv += R_ccvv.transpose(1, 0, 3, 2)
-        C2["ccvv"] += scale * R_ccvv
-        R_aavv += R_aavv.transpose(1, 0, 3, 2)
-        C2["aavv"] += scale * R_aavv
+        if with_core:
+            R_ccvv += R_ccvv.transpose(1, 0, 3, 2)
+            C2["ccvv"] += scale * R_ccvv
+        if without_core:
+            R_aavv += R_aavv.transpose(1, 0, 3, 2)
+            C2["aavv"] += scale * R_aavv
     # fmt: on

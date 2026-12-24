@@ -23,7 +23,7 @@ Methods:
 Run from the repository root, for example::
 
     python benchmarks/lno_dsrg_mrpt3.py results.jsonl \\
-        --systems alkene-4 alkene-6 --methods full fno:0.98 lno:1e-4/1e-5
+        --systems alkene-4 alkene-6 --methods full fno:0.98 lno:1e-5/1e-5
     python benchmarks/lno_dsrg_mrpt3.py results.jsonl --report
 """
 
@@ -333,7 +333,7 @@ def main():
     parser.add_argument(
         "--methods",
         nargs="+",
-        default=["full", "fno:0.98", "lno:1e-4/1e-5", "lno:1e-5/1e-6"],
+        default=["full", "fno:0.98", "lno:1e-5/1e-5", "lno:1e-5/1e-6"],
     )
     parser.add_argument(
         "--report", action="store_true", help="only print tables of the results"
