@@ -18,7 +18,8 @@ Methods:
 
 - ``full``: DSRG-MRPT3
 - ``fno:P``: DSRG-MRPT3 with frozen natural orbitals, occupation fraction P
-- ``lno:C/V``: LNO-DSRG-MRPT3 with core cutoff C and virtual cutoff V
+- ``lno:C/V`` or ``lno:C/V/A``: LNO-DSRG-MRPT3 with core cutoff C, virtual cutoff V,
+  and auxiliary cutoff A
 
 Run from the repository root, for example::
 
@@ -178,10 +179,9 @@ def solve(system_name, basis, multiplicity, method):
         )(mc)
         pt3 = forte2.DSRG_MRPT3(**options)(fno)
     elif kind == "lno":
-        core_cutoff, virtual_cutoff = map(float, value.split("/"))
-        pt3 = forte2.LNO_DSRG_MRPT3(
-            core_cutoff=core_cutoff, virtual_cutoff=virtual_cutoff, **options, **frozen
-        )(mc)
+        names = ("core_cutoff", "virtual_cutoff", "auxiliary_cutoff")
+        cutoffs = dict(zip(names, map(float, value.split("/"))))
+        pt3 = forte2.LNO_DSRG_MRPT3(**cutoffs, **options, **frozen)(mc)
     else:
         raise ValueError(f"Unknown method {method!r}.")
     pt3.run()
@@ -204,7 +204,7 @@ def solve(system_name, basis, multiplicity, method):
         peak_gb=peak,
     )
     if kind == "lno":
-        result["clusters"] = [(c.ncore, c.nvirt) for c in pt3.clusters]
+        result["clusters"] = [(c.ncore, c.nvirt, c.naux) for c in pt3.clusters]
     return result
 
 
@@ -267,7 +267,7 @@ def report(rows):
         print(
             "| Method | E error, singlet (mEh) | E error, triplet (mEh) | "
             "T-S gap (kcal/mol) | Gap error (kcal/mol) | Mean time (s) | Speedup | "
-            "Peak memory (GB) | Mean cluster (core, virtual) | Active cluster |"
+            "Peak memory (GB) | Mean cluster (core, virtual, auxiliary) | Active cluster |"
         )
         print("|---|" + "---:|" * 9)
         for mult in {m for by_mult in methods.values() for m in by_mult}:
@@ -301,7 +301,7 @@ def report(rows):
             mean = active = "-"
             if clusters:
                 mean, active = (
-                    "{:.0f}, {:.0f}".format(*np.mean(c, axis=0))
+                    ", ".join(f"{n:.0f}" for n in np.mean(c, axis=0))
                     for c in (
                         [x for c in clusters for x in c[:-1]],
                         [c[-1] for c in clusters],

@@ -4,7 +4,7 @@ import pytest
 from forte2 import CISolver, MCOptimizer, RHF, State, System
 from forte2.dsrg import DSRG_FNO, DSRG_MRPT2, DSRG_MRPT3, LNO_DSRG_MRPT3
 from forte2.dsrg import dsrg_lno
-from forte2.dsrg.dsrg_lno import _lno_densities
+from forte2.dsrg.dsrg_lno import _compress_auxiliary, _lno_densities
 from forte2.helpers.comparisons import approx, approx_abs, approx_vtight
 from forte2.jkbuilder.jkbuilder import FockBuilderOTF
 
@@ -17,6 +17,9 @@ C  0.000  0.000  0.000
 H  0.000  0.940 -0.590
 H  0.000 -0.940 -0.590
 """
+
+# these reproduce DSRG-MRPT3
+NO_CUTOFFS = dict(core_cutoff=0, virtual_cutoff=0, auxiliary_cutoff=0)
 
 
 def _n2_reference(symmetry=False, states=None, nroots=1):
@@ -69,7 +72,7 @@ def test_lno_mrpt3_untruncated(cumulants):
     )
     pt3 = DSRG_MRPT3(**options)(mc)
     pt3.run()
-    lno = LNO_DSRG_MRPT3(core_cutoff=0, virtual_cutoff=0, **options)(mc)
+    lno = LNO_DSRG_MRPT3(**NO_CUTOFFS, **options)(mc)
     lno.run()
 
     assert lno.E == approx(pt3.E)
@@ -123,7 +126,7 @@ def test_lno_relaxation_untruncated(relax):
     mc = _ch2o_reference()
     pt3 = DSRG_MRPT3(**options)(mc)
     pt3.run()
-    lno = LNO_DSRG_MRPT3(core_cutoff=0, virtual_cutoff=0, **options)(mc)
+    lno = LNO_DSRG_MRPT3(**NO_CUTOFFS, **options)(mc)
     lno.run()
     _assert_same_relaxation(lno, pt3)
 
@@ -145,7 +148,7 @@ def test_lno_relaxation_untruncated_sa(cumulants, relax):
     )
     pt3 = DSRG_MRPT3(**options)(mc)
     pt3.run()
-    lno = LNO_DSRG_MRPT3(core_cutoff=0, virtual_cutoff=0, **options)(mc)
+    lno = LNO_DSRG_MRPT3(**NO_CUTOFFS, **options)(mc)
     lno.run()
     _assert_same_relaxation(lno, pt3)
 
@@ -184,6 +187,39 @@ def test_lno_relaxation_truncated():
     lno.run()
     assert lno.relax_energies == approx_vtight(energies)
     assert [c.nvirt for c in lno.clusters] == sizes
+
+
+def test_lno_auxiliary_cutoff():
+    """The default auxiliary cutoff drops many functions but changes little."""
+    mc = _ch2o_reference()
+    options = dict(frozen_core_orbitals=2, relax_reference="once")
+    full = LNO_DSRG_MRPT3(auxiliary_cutoff=0, **options)(mc)
+    full.run()
+    lno = LNO_DSRG_MRPT3(**options)(mc)
+    lno.run()
+    assert all(c.naux == mc.system.naux for c in full.clusters)
+    assert all(c.naux < 0.8 * mc.system.naux for c in lno.clusters)
+    assert lno.E_dsrg == approx_abs(full.E_dsrg, 1e-5)
+    assert lno.E_relaxed_ref == approx_abs(full.E_relaxed_ref, 1e-5)
+
+
+def test_compress_auxiliary():
+    """The kept functions give the best approximation of their rank."""
+    rng = np.random.default_rng(0)
+    n, naux = 9, 60
+    B = rng.normal(size=(naux, n, n)) * 0.7 ** np.arange(naux)[:, None, None]
+    B = np.tensordot(np.linalg.qr(rng.normal(size=(naux, naux)))[0], B, axes=1)
+    B += B.transpose(0, 2, 1)
+    eigs = np.linalg.eigvalsh(np.einsum("Ppq,Qpq->PQ", B, B))[::-1]
+    V = np.einsum("Qpq,Qrs->pqrs", B, B)
+
+    for nkeep in (10, 30):
+        cutoff = np.sqrt(eigs[nkeep - 1] * eigs[nkeep])
+        B_small = _compress_auxiliary(B, cutoff)
+        assert B_small.shape == (nkeep, n, n)
+        error = V - np.einsum("Qpq,Qrs->pqrs", B_small, B_small)
+        assert np.linalg.norm(error) == approx(np.linalg.norm(eigs[nkeep:]))
+    assert _compress_auxiliary(B, 1e10).shape == (1, n, n)
 
 
 def test_lno_densities():
@@ -292,7 +328,7 @@ def test_lno_no_core():
     mc = _n2_reference()
     pt3 = DSRG_MRPT3(frozen_core_orbitals=4)(mc)
     pt3.run()
-    lno = LNO_DSRG_MRPT3(frozen_core_orbitals=4, core_cutoff=0, virtual_cutoff=0)(mc)
+    lno = LNO_DSRG_MRPT3(frozen_core_orbitals=4, **NO_CUTOFFS)(mc)
     lno.run()
     assert len(lno.clusters) == 1
     assert lno.E == approx(pt3.E)
@@ -301,6 +337,8 @@ def test_lno_no_core():
 def test_lno_invalid_input():
     with pytest.raises(ValueError, match="virtual_cutoff"):
         LNO_DSRG_MRPT3(virtual_cutoff=-1e-6)
+    with pytest.raises(ValueError, match="auxiliary_cutoff"):
+        LNO_DSRG_MRPT3(auxiliary_cutoff=-1e-6)
     with pytest.raises(ValueError, match="cumulant_approximation"):
         LNO_DSRG_MRPT3(cumulant_approximation="3-qdsrg")
     with pytest.raises(ValueError, match="1-RDM"):

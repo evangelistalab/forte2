@@ -39,6 +39,8 @@ class LNOCluster:
         The number of core orbitals in the cluster.
     nvirt : int
         The number of virtual orbitals in the cluster.
+    naux : int
+        The number of auxiliary functions in the cluster.
     e_pt2 : float
         The DSRG-MRPT2 energy of the target in the cluster.
     e_pt3 : float
@@ -48,6 +50,7 @@ class LNOCluster:
     target: int | None
     ncore: int
     nvirt: int
+    naux: int
     e_pt2: float
     e_pt3: float
 
@@ -80,7 +83,12 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     virtual_cutoff : float, optional, default=1e-5
         Keep the virtual natural orbitals with an occupation number of at least
         this value. The default suits energy differences. Use 1e-6 for total
-        energies. Zero cutoffs reproduce DSRG-MRPT3.
+        energies.
+    auxiliary_cutoff : float, optional, default=3e-3
+        Keep the natural auxiliary functions of each cluster with an eigenvalue
+        (in Hartree) of at least this value [1]_. Zero keeps the auxiliary basis of
+        the whole molecule. If all three cutoffs are zero, the result is that of
+        DSRG-MRPT3.
     relax_reference, relax_maxiter, relax_tol : optional
         The reference relaxation options, as for `DSRG_MRPT3`.
     frozen_core_orbitals, frozen_virtual_orbitals : int | list[int], optional
@@ -115,20 +123,31 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     leave out the exchange terms and active-space cumulants of the
     DSRG-MRPT2 1-RDM, which keeps them positive semidefinite.
 
+    The natural auxiliary functions are eigenvectors of :math:`\sum_{pq} B^P_{pq}
+    B^Q_{pq}`, with :math:`B` the three-index integrals over the orbitals of the
+    cluster. A cluster needs far fewer of them than the whole molecule does, and
+    the cost of its largest contractions is proportional to their number.
+
     With the optional package threadpoolctl, as many clusters run at the same time
     as Forte2 has threads, and BLAS threads share what is left. Every running
     cluster holds its own integrals and amplitudes, so fewer threads also need less
     memory. Without threadpoolctl, the clusters run one after another.
+
+    References
+    ----------
+    .. [1] M. Kállay, "A systematic way for the cost reduction of density fitting methods",
+           J. Chem. Phys. 2014, 141, 244113.
     """
 
     core_cutoff: float = 1e-5
     virtual_cutoff: float = 1e-5
+    auxiliary_cutoff: float = 3e-3
 
     clusters: list[LNOCluster] = field(init=False, default_factory=list)
 
     def __post_init__(self):
         super().__post_init__()
-        for name in ("core_cutoff", "virtual_cutoff"):
+        for name in ("core_cutoff", "virtual_cutoff", "auxiliary_cutoff"):
             if getattr(self, name) < 0:
                 raise ValueError(
                     f"{name} must be non-negative, got {getattr(self, name)}."
@@ -190,10 +209,12 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         nworkers, blas_limits = _parallel_setup(len(spaces))
         logger.log_info1(
             f"\nLNO-DSRG-MRPT3: {len(spaces)} clusters, {nworkers} at a time, core "
-            f"cutoff {self.core_cutoff:.1e}, virtual cutoff {self.virtual_cutoff:.1e}"
+            f"cutoff {self.core_cutoff:.1e}, virtual cutoff {self.virtual_cutoff:.1e}, "
+            f"auxiliary cutoff {self.auxiliary_cutoff:.1e}"
         )
         logger.log_info1(
-            f"{'target':>8} {'ncore':>6} {'nvirt':>6} {'E(PT2)':>18} {'E(PT3 terms)':>18}"
+            f"{'target':>8} {'ncore':>6} {'nvirt':>6} {'naux':>6} {'E(PT2)':>18} "
+            f"{'E(PT3 terms)':>18}"
         )
         # Start the largest clusters first, so that none of them is left to run
         # alone at the end.
@@ -210,6 +231,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
                     label = "active" if cluster.target is None else cluster.target
                     logger.log_info1(
                         f"{label:>8} {cluster.ncore:>6d} {cluster.nvirt:>6d} "
+                        f"{cluster.naux:>6d} "
                         f"{cluster.e_pt2:>18.12f} {cluster.e_pt3:>18.12f}"
                     )
                     yield result
@@ -284,6 +306,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             cumulant_approximation=self.cumulant_approximation,
         )(_TruncatedReference(self.system, mos, mo_space, self.parent_method.ci_solver))
         solver.shared = shared
+        solver.auxiliary_cutoff = self.auxiliary_cutoff
         if space.target is not None:
             solver.C_target = space.C_core[:, 0]
         solver._startup()
@@ -292,6 +315,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             target=space.target,
             ncore=space.ncore,
             nvirt=space.nvirt,
+            naux=solver.naux,
             e_pt2=float(solver.e_dsrg_mrpt2),
             e_pt3=float(
                 solver.e_dsrg_mrpt3_1 + solver.e_dsrg_mrpt3_2 + solver.e_dsrg_mrpt3_3
@@ -371,6 +395,7 @@ class _ClusterMRPT3(DSRG_MRPT3):
 
     C_target: NDArray | None = None
     shared: _SharedData | None = None
+    auxiliary_cutoff: float = 0.0
 
     def get_integrals(self):
         fock_ao = self.shared.fock_ao
@@ -386,8 +411,23 @@ class _ClusterMRPT3(DSRG_MRPT3):
         return self.shared.densities
 
     def _b_blocks(self, pairs):
+        # Transform all orbitals of the cluster at once. The pass over the AO
+        # integrals, which are much larger than those of the cluster, is what costs.
+        C = {x: self._C_semican[:, self._space_slices[x]] for x in "cav"}
+        C_all = np.hstack(list(C.values()))
         with self.shared.b_lock:
-            return super()._b_blocks(pairs)
+            B_all = self.fock_builder.B_tensor_gen_block(C_all, C_all)
+        if self.auxiliary_cutoff > 0:
+            B_all = _compress_auxiliary(B_all, self.auxiliary_cutoff)
+        self.naux = B_all.shape[0]
+
+        ends = np.cumsum([c.shape[1] for c in C.values()])
+        sl = {x: slice(end - C[x].shape[1], end) for x, end in zip(C, ends)}
+        B = dict()
+        for x, y in pairs:
+            B[x + y] = np.ascontiguousarray(B_all[:, sl[x], sl[y]])
+            B[y + x] = B[x + y].transpose(0, 2, 1)
+        return B
 
     def _compute_energy_pt2(self, form_hbar):
         # the second-order part of hbar comes from the full orbital space
@@ -454,13 +494,25 @@ class _ProjectedDSRGHelper(_DSRGHelper):
 
 
 def _natural_orbitals(D, cutoff):
-    """Natural orbitals by descending occupation, and the number to keep.
+    """Eigenvectors of D by descending occupation, and the number to keep.
 
     A zero cutoff keeps them all, whatever the sign of the numerical noise.
     """
     occ, W = np.linalg.eigh(D)
     nkeep = len(occ) if cutoff == 0 else int(np.sum(occ >= cutoff))
     return W[:, ::-1], nkeep
+
+
+def _compress_auxiliary(B, cutoff):
+    """
+    Three-index integrals B[Q,p,q] in the basis of their natural auxiliary functions.
+
+    Keeps the functions with an eigenvalue of at least `cutoff`, and at least one.
+    """
+    B_flat = B.reshape(B.shape[0], -1)
+    W, nkeep = _natural_orbitals(B_flat @ B_flat.T, cutoff)
+    nkeep = max(nkeep, 1)
+    return (W[:, :nkeep].T @ B_flat).reshape(nkeep, *B.shape[1:])
 
 
 def _lno_densities(pt2, T2, U):
