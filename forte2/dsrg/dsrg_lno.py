@@ -12,7 +12,9 @@ except ImportError:
     threadpool_limits = None
 
 from forte2.helpers import logger
+from forte2.helpers.matrix_functions import invsqrt_matrix
 from forte2.jkbuilder.jkbuilder import FockBuilderOTF
+from forte2.jkbuilder.screened_jkbuilder import FockBuilderScreened
 from forte2.lib import cpp_helpers
 from forte2.orbitals.orbital_charges import IAO
 from forte2.orbitals.pipek_mezey import pipek_mezey_rotation
@@ -87,8 +89,14 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     auxiliary_cutoff : float, optional, default=3e-3
         Keep the natural auxiliary functions of each cluster with an eigenvalue
         (in Hartree) of at least this value [1]_. Zero keeps the auxiliary basis of
-        the whole molecule. If all three cutoffs are zero, the result is that of
+        the whole molecule. If all four cutoffs are zero, the result is that of
         DSRG-MRPT3.
+    fitting_cutoff : float, optional, default=0.0
+        Fit the integrals of each cluster with the auxiliary functions of nearby atoms
+        only. An atom is nearby if the orbitals of the cluster span at least this
+        fraction of its basis functions. Zero uses all atoms, and 0.1 is a good choice
+        for large molecules. A nonzero value requires a `System` with
+        ``df_screening_tol``.
     relax_reference, relax_maxiter, relax_tol : optional
         The reference relaxation options, as for `DSRG_MRPT3`.
     frozen_core_orbitals, frozen_virtual_orbitals : int | list[int], optional
@@ -126,7 +134,9 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     The natural auxiliary functions are eigenvectors of :math:`\sum_{pq} B^P_{pq}
     B^Q_{pq}`, with :math:`B` the three-index integrals over the orbitals of the
     cluster. A cluster needs far fewer of them than the whole molecule does, and
-    the cost of its largest contractions is proportional to their number.
+    the cost of its largest contractions is proportional to their number. Finding them
+    still takes the integrals over all auxiliary functions, unless ``fitting_cutoff``
+    limits those to nearby atoms.
 
     With the optional package threadpoolctl, as many clusters run at the same time
     as Forte2 has threads, and BLAS threads share what is left. Every running
@@ -142,12 +152,18 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     core_cutoff: float = 1e-5
     virtual_cutoff: float = 1e-5
     auxiliary_cutoff: float = 3e-3
+    fitting_cutoff: float = 0.0
 
     clusters: list[LNOCluster] = field(init=False, default_factory=list)
 
     def __post_init__(self):
         super().__post_init__()
-        for name in ("core_cutoff", "virtual_cutoff", "auxiliary_cutoff"):
+        for name in (
+            "core_cutoff",
+            "virtual_cutoff",
+            "auxiliary_cutoff",
+            "fitting_cutoff",
+        ):
             if getattr(self, name) < 0:
                 raise ValueError(
                     f"{name} must be non-negative, got {getattr(self, name)}."
@@ -178,6 +194,12 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
                 f"{type(parent).__name__} span more than one irrep. Build the System "
                 "with symmetry=False."
             )
+        if self.fitting_cutoff > 0:
+            if not isinstance(parent.system.fock_builder, FockBuilderScreened):
+                raise ValueError(
+                    "A nonzero fitting_cutoff requires a System with df_screening_tol."
+                )
+            parent.system.fock_builder._check_local_fit()
         self._spaces = None
         super()._startup()
 
@@ -210,7 +232,8 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         logger.log_info1(
             f"\nLNO-DSRG-MRPT3: {len(spaces)} clusters, {nworkers} at a time, core "
             f"cutoff {self.core_cutoff:.1e}, virtual cutoff {self.virtual_cutoff:.1e}, "
-            f"auxiliary cutoff {self.auxiliary_cutoff:.1e}"
+            f"auxiliary cutoff {self.auxiliary_cutoff:.1e}, fitting cutoff "
+            f"{self.fitting_cutoff:.1e}"
         )
         logger.log_info1(
             f"{'target':>8} {'ncore':>6} {'nvirt':>6} {'naux':>6} {'E(PT2)':>18} "
@@ -307,6 +330,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         )(_TruncatedReference(self.system, mos, mo_space, self.parent_method.ci_solver))
         solver.shared = shared
         solver.auxiliary_cutoff = self.auxiliary_cutoff
+        solver.fitting_cutoff = self.fitting_cutoff
         if space.target is not None:
             solver.C_target = space.C_core[:, 0]
         solver._startup()
@@ -372,6 +396,14 @@ class _SharedData:
         # the on-the-fly builder transforms integrals through buffers it reuses
         otf = isinstance(system.fock_builder, FockBuilderOTF)
         self.b_lock = Lock() if otf else nullcontext()
+        self._ao_ranges = np.array(system.basis.center_first_and_last)
+        self._S_half = invsqrt_matrix(self.S, rtol=0.0)[1]
+
+    def nearby_atoms(self, C, cutoff):
+        """The atoms with at least a fraction `cutoff` of their basis spanned by C."""
+        weights = np.sum((self._S_half @ C) ** 2, axis=1)
+        fractions = np.array([weights[i:j].mean() for i, j in self._ao_ranges])
+        return np.flatnonzero(fractions >= min(cutoff, fractions.max()))
 
 
 def _parallel_setup(nclusters):
@@ -396,6 +428,7 @@ class _ClusterMRPT3(DSRG_MRPT3):
     C_target: NDArray | None = None
     shared: _SharedData | None = None
     auxiliary_cutoff: float = 0.0
+    fitting_cutoff: float = 0.0
 
     def get_integrals(self):
         fock_ao = self.shared.fock_ao
@@ -416,7 +449,11 @@ class _ClusterMRPT3(DSRG_MRPT3):
         C = {x: self._C_semican[:, self._space_slices[x]] for x in "cav"}
         C_all = np.hstack(list(C.values()))
         with self.shared.b_lock:
-            B_all = self.fock_builder.B_tensor_gen_block(C_all, C_all)
+            if self.fitting_cutoff > 0:
+                atoms = self.shared.nearby_atoms(C_all, self.fitting_cutoff)
+                B_all = self.fock_builder.B_tensor_local_fit(C_all, C_all, atoms)
+            else:
+                B_all = self.fock_builder.B_tensor_gen_block(C_all, C_all)
         if self.auxiliary_cutoff > 0:
             B_all = _compress_auxiliary(B_all, self.auxiliary_cutoff)
         self.naux = B_all.shape[0]

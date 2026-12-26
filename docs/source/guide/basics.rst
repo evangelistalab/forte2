@@ -109,3 +109,16 @@ The logical CPU count includes hyperthreads.
 
 ``LNO_DSRG_MRPT3`` solves as many clusters at the same time as this count, which needs the optional package ``threadpoolctl``.
 Each running cluster holds its own integrals and amplitudes, so lower the count if memory is short.
+
+Large molecules
+---------------
+
+By default, Forte2 keeps the density-fitted three-center integrals of all pairs of basis functions in memory.
+Two options of ``System`` need less memory:
+
+- ``df_screening_tol=1e-6`` stores only the pairs of basis functions that overlap enough to matter.
+  It takes a small fraction of the memory for extended molecules, and little changes for small ones.
+  The energy of a molecule with six carbon atoms changes by about 2 microhartree, and a smaller tolerance reduces that further.
+- ``jk_mem_thres_mb`` sets a memory limit in MB. Above it, the integrals are recomputed whenever they are needed, which is slower.
+
+With ``df_screening_tol``, ``LNO_DSRG_MRPT3(fitting_cutoff=0.1)`` also fits the integrals of each cluster with the auxiliary functions of nearby atoms only.

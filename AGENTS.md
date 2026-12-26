@@ -170,7 +170,8 @@ All two-electron integrals are **density-fitted or Cholesky-decomposed** — the
 interface: **libint2** (always) and **libcint** (`USE_LIBCINT=ON` by default). `coulomb_3c` returns
 `(P|mn)` row-major regardless of backend (`P` = auxiliary; `m,n` = orbital basis). See
 `forte2/integrals/integrals.py` (backend selection), `forte2/jkbuilder/jkbuilder.py` (J/K from the
-3-center B tensor), and `forte2/jkbuilder/mointegrals.py` (MO-space `E`/`H`/`V` for CI/DSRG).
+3-center B tensor), `forte2/jkbuilder/screened_jkbuilder.py` (the same for significant AO pairs
+only, `System(df_screening_tol=...)`), and `forte2/jkbuilder/mointegrals.py` (MO-space `E`/`H`/`V` for CI/DSRG).
 
 ### Subsystem map (beyond the obvious)
 - `ci` — full / spin-adapted / GAS CI.

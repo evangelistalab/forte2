@@ -22,7 +22,7 @@ from forte2.helpers import (
 )
 from forte2.x2c import X2CHelper
 from forte2.params import X2CParams
-from forte2.jkbuilder import FockBuilder, FockBuilderOTF
+from forte2.jkbuilder import FockBuilder, FockBuilderOTF, FockBuilderScreened
 from .build_basis import build_basis, build_basis_from_dict
 from forte2.symmetry.symmetry_basis import SymmetryBasis
 from .geom_utils import (
@@ -77,6 +77,11 @@ class System:
     jk_mem_thres_mb : float | None, optional, default=None
         If set, the Fock builder will have a memory footprint smaller than the threshold.
         If None, the the in-core Fock builder algorithm will be used with no special memory limit.
+    df_screening_tol : float | None, optional, default=None
+        If set, store the three-center integrals of significant pairs of basis functions only.
+        A pair of shells is kept if any of its products has sqrt((mn|mn)) of at least this value (1e-6 is a good choice).
+        This saves memory and time for molecules with more than about ten heavy atoms.
+        Requires an auxiliary basis, and excludes `jk_mem_thres_mb`.
     integral_backend : str, optional, default="auto"
         The integral backend to use. Options are "auto", "libint2", and "libcint".
 
@@ -139,6 +144,7 @@ class System:
     symmetry_tol: float = 1e-4
     use_gaussian_charges: bool = False
     jk_mem_thres_mb: float | None = None
+    df_screening_tol: float | None = None
     integral_backend: Literal["auto", "libint2", "libcint"] = "auto"
 
     ### Non-init attributes
@@ -402,6 +408,12 @@ class System:
             self.two_component = True
 
     def _init_fock_builder(self):
+        if self.df_screening_tol is not None:
+            if self.jk_mem_thres_mb is not None:
+                raise ValueError(
+                    "df_screening_tol and jk_mem_thres_mb cannot be used together."
+                )
+            return FockBuilderScreened(self, self.df_screening_tol)
         if self.jk_mem_thres_mb is not None and self.cholesky_tei:
             raise ValueError("If cholesky_tei is True, jk_mem_thres_mb must be None.")
         if self.jk_mem_thres_mb is not None and self.auxiliary_basis is None:

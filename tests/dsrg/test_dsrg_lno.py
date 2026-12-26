@@ -19,7 +19,7 @@ H  0.000 -0.940 -0.590
 """
 
 # these reproduce DSRG-MRPT3
-NO_CUTOFFS = dict(core_cutoff=0, virtual_cutoff=0, auxiliary_cutoff=0)
+NO_CUTOFFS = dict(core_cutoff=0, virtual_cutoff=0, auxiliary_cutoff=0, fitting_cutoff=0)
 
 
 def _n2_reference(symmetry=False, states=None, nroots=1):
@@ -307,6 +307,28 @@ def test_lno_cluster_failure(monkeypatch):
     assert not lno.executed
 
 
+def test_lno_local_fitting(monkeypatch):
+    """Screened integrals, fitted with all atoms or with nearby ones."""
+    options = dict(frozen_core_orbitals=2, relax_reference="twice")
+    reference = LNO_DSRG_MRPT3(**options)(_ch2o_reference())
+    reference.run()
+    mc = _ch2o_reference(df_screening_tol=0.0)
+
+    # a cutoff that keeps all atoms, on several threads
+    monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
+    lno = LNO_DSRG_MRPT3(fitting_cutoff=1e-14, **options)(mc)
+    lno.run()
+    assert np.array(lno.relax_energies) == approx(np.array(reference.relax_energies))
+
+    # Leaving out atoms changes the clusters, but not the full-space DSRG-MRPT2.
+    lno = LNO_DSRG_MRPT3(fitting_cutoff=0.9, frozen_core_orbitals=2)(mc)
+    lno.run()
+    first = LNO_DSRG_MRPT3(frozen_core_orbitals=2)(mc)
+    first.run()
+    assert lno.E_pt2 == approx(first.E_pt2)
+    assert 1e-7 < abs(lno.E - first.E) < 1e-3
+
+
 def test_lno_without_threadpoolctl(monkeypatch):
     """Without control over BLAS threads, clusters run one at a time."""
     monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
@@ -339,6 +361,8 @@ def test_lno_invalid_input():
         LNO_DSRG_MRPT3(virtual_cutoff=-1e-6)
     with pytest.raises(ValueError, match="auxiliary_cutoff"):
         LNO_DSRG_MRPT3(auxiliary_cutoff=-1e-6)
+    with pytest.raises(ValueError, match="fitting_cutoff"):
+        LNO_DSRG_MRPT3(fitting_cutoff=-0.1)
     with pytest.raises(ValueError, match="cumulant_approximation"):
         LNO_DSRG_MRPT3(cumulant_approximation="3-qdsrg")
     with pytest.raises(ValueError, match="1-RDM"):
@@ -348,5 +372,7 @@ def test_lno_invalid_input():
         LNO_DSRG_MRPT3()(DSRG_MRPT2()(mc))
     with pytest.raises(TypeError, match="DSRG_FNO"):
         LNO_DSRG_MRPT3()(DSRG_FNO(num_virtuals=5)(mc))
+    with pytest.raises(ValueError, match="df_screening_tol"):
+        LNO_DSRG_MRPT3(fitting_cutoff=0.1)(mc).run()
     with pytest.raises(ValueError, match="symmetry=False"):
         LNO_DSRG_MRPT3()(_n2_reference(symmetry=True)).run()
