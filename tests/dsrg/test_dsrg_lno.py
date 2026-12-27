@@ -4,7 +4,7 @@ import pytest
 from forte2 import CISolver, MCOptimizer, RHF, State, System
 from forte2.dsrg import DSRG_FNO, DSRG_MRPT2, DSRG_MRPT3, LNO_DSRG_MRPT3
 from forte2.dsrg import dsrg_lno
-from forte2.dsrg.dsrg_lno import _compress_auxiliary, _lno_densities
+from forte2.dsrg.dsrg_lno import _compress_auxiliary, _lno_densities, _reduce_pairs
 from forte2.helpers.comparisons import approx, approx_abs, approx_vtight
 from forte2.jkbuilder.jkbuilder import FockBuilderOTF
 
@@ -19,7 +19,13 @@ H  0.000 -0.940 -0.590
 """
 
 # these reproduce DSRG-MRPT3
-NO_CUTOFFS = dict(core_cutoff=0, virtual_cutoff=0, auxiliary_cutoff=0, fitting_cutoff=0)
+NO_CUTOFFS = dict(
+    core_cutoff=0,
+    virtual_cutoff=0,
+    auxiliary_cutoff=0,
+    fitting_cutoff=0,
+    ladder_cutoff=0,
+)
 
 
 def _n2_reference(symmetry=False, states=None, nroots=1):
@@ -329,6 +335,65 @@ def test_lno_local_fitting(monkeypatch):
     assert 1e-7 < abs(lno.E - first.E) < 1e-3
 
 
+def test_reduce_pairs():
+    """The combinations reproduce the sum over pairs within the cutoff."""
+    rng = np.random.default_rng(0)
+    # weights of three combinations of ten pairs, and small ones of all pairs
+    W = np.tensordot(rng.normal(size=(10, 3)), rng.normal(size=(3, 6, 6)), axes=1)
+    W += 1e-6 * rng.normal(size=W.shape)
+    T = rng.normal(size=(10, 6, 6))
+    expected = np.einsum("Pab,Pcd->abcd", W, T)
+
+    w, t = _reduce_pairs(W, T, 1e-12)
+    assert len(w) == len(t) == 10
+    assert np.einsum("Pab,Pcd->abcd", w, t) == approx_abs(expected, 1e-8)
+
+    w, t = _reduce_pairs(W, T, 1e-2)
+    assert len(w) == len(t) == 3
+    assert np.einsum("Pab,Pcd->abcd", w, t) == approx_abs(expected, 1e-2)
+
+    assert len(_reduce_pairs(W, 0 * T, 1e-12)[0]) == 0
+
+
+@pytest.mark.parametrize("cumulants", ["full", "1-qdsrg"])
+def test_lno_reduced_ladder(cumulants):
+    """The reduced ladder gives the energy and Hbar of the ladder of every pair."""
+    options = dict(NO_CUTOFFS, relax_reference="once", cumulant_approximation=cumulants)
+    mc = _ch2o_reference()
+
+    def run(**changes):
+        lno = LNO_DSRG_MRPT3(**{**options, **changes})(mc)
+        lno.run()
+        return lno
+
+    expected = run()
+    lno = run(ladder_cutoff=1e-12)
+    assert [c.e_pt3 for c in lno.clusters] == approx_abs(
+        [c.e_pt3 for c in expected.clusters], 1e-9
+    )
+    assert np.array(lno.relax_energies) == approx(np.array(expected.relax_energies))
+    # the ladder does not enter these at all
+    assert lno.hbar1 == approx_abs(expected.hbar1, 1e-12)
+    assert lno.hbar2 == approx_abs(expected.hbar2, 1e-12)
+
+    # the default, and a cutoff large enough to matter
+    default = LNO_DSRG_MRPT3().ladder_cutoff
+    errors = [abs(run(ladder_cutoff=x).E - expected.E) for x in (default, 1e-2)]
+    # the cutoff applies to two sets of combinations per cluster
+    assert errors[0] < 1e-7 < errors[1] < 2 * len(lno.clusters) * 1e-2
+
+
+def test_lno_reduced_ladder_without_relaxation():
+    """The reduced ladder without an effective Hamiltonian, on truncated clusters."""
+    mc = _ch2o_reference()
+    energies = []
+    for cutoff in (0.0, 1e-7):
+        lno = LNO_DSRG_MRPT3(ladder_cutoff=cutoff, frozen_core_orbitals=2)(mc)
+        lno.run()
+        energies.append(lno.E)
+    assert energies[1] == approx_abs(energies[0], 1e-7)
+
+
 def test_lno_without_threadpoolctl(monkeypatch):
     """Without control over BLAS threads, clusters run one at a time."""
     monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
@@ -363,6 +428,8 @@ def test_lno_invalid_input():
         LNO_DSRG_MRPT3(auxiliary_cutoff=-1e-6)
     with pytest.raises(ValueError, match="fitting_cutoff"):
         LNO_DSRG_MRPT3(fitting_cutoff=-0.1)
+    with pytest.raises(ValueError, match="ladder_cutoff"):
+        LNO_DSRG_MRPT3(ladder_cutoff=-1e-7)
     with pytest.raises(ValueError, match="cumulant_approximation"):
         LNO_DSRG_MRPT3(cumulant_approximation="3-qdsrg")
     with pytest.raises(ValueError, match="1-RDM"):

@@ -1304,13 +1304,14 @@ class _DSRGHelper:
         R += R.transpose(1, 0, 3, 2)
         C2["ccvv"] += scale * R
 
-    def H2_T2_C2_non_od_large(self, C2, B, T2, cumulants, scale=1.0):
+    def H2_T2_C2_non_od_large(self, C2, B, T2, cumulants, scale=1.0, ccvv_ladder=True):
         # Every term here contracts one hole pair of the amplitudes with
         #     sum_Q B[Q,x,c] (T_pair . B[Q])[.., d],
         # so it runs pair by pair as two GEMMs over a chunk of the auxiliary
         # index, straight out of the stored three-index blocks: the virtual-
         # cubed and virtual-quartic integrals are never formed. Blocks missing
-        # from C2 are skipped: those with core holes, or those without.
+        # from C2 are skipped: those with core holes, or those without. So is the
+        # ladder of the ccvv amplitudes if not ccvv_ladder.
         with_core, without_core = "ccvv" in C2, "aavv" in C2
         g1 = cumulants['gamma1']
         nc, na, nv = self.ncore, self.nact, self.nvirt
@@ -1361,7 +1362,7 @@ class _DSRGHelper:
 
             # C2["ccvv"] += scale * +1.000 * einsum('abcd,ijab->ijcd', V['vvvv'], T2['ccvv'])
             # T2[ij] = T2[ji]^T, so the ladder of the ji pair is the transpose
-            for i in range(nc if with_core else 0):
+            for i in range(nc if with_core and ccvv_ladder else 0):
                 for j in range(i, nc):
                     R = ladder(T2['ccvv'][i, j])
                     C2["ccvv"][i, j] += scale * R

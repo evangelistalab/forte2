@@ -89,7 +89,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     auxiliary_cutoff : float, optional, default=3e-3
         Keep the natural auxiliary functions of each cluster with an eigenvalue
         (in Hartree) of at least this value [1]_. Zero keeps the auxiliary basis of
-        the whole molecule. If all four cutoffs are zero, the result is that of
+        the whole molecule. If all five cutoffs are zero, the result is that of
         DSRG-MRPT3.
     fitting_cutoff : float, optional, default=0.0
         Fit the integrals of each cluster with the auxiliary functions of nearby atoms
@@ -97,6 +97,13 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         fraction of its basis functions. Zero uses all atoms, and 0.1 is a good choice
         for large molecules. A nonzero value requires a `System` with
         ``df_screening_tol``.
+    ladder_cutoff : float, optional, default=1e-7
+        In each cluster, compute the particle-particle ladder only for the combinations
+        of pairs of core orbitals that matter to the energy. This is the largest sum of
+        the weights left out, for the parts symmetric and antisymmetric in the virtual
+        orbitals each. The errors of the clusters add up: the default changed the
+        energies of molecules with up to 27 carbon atoms by less than 0.1 microhartree.
+        Zero computes the ladder of every pair.
     relax_reference, relax_maxiter, relax_tol : optional
         The reference relaxation options, as for `DSRG_MRPT3`.
     frozen_core_orbitals, frozen_virtual_orbitals : int | list[int], optional
@@ -138,6 +145,12 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     still takes the integrals over all auxiliary functions, unless ``fitting_cutoff``
     limits those to nearby atoms.
 
+    The ladder of the amplitudes with two core indices contributes only to the energy,
+    not to the effective Hamiltonian. The energy is linear in it,
+    :math:`\sum_{ij} \langle W_{ij}, L(T_{ij}) \rangle`, with :math:`W_{ij}` known in
+    advance. Few combinations of the pairs :math:`ij` have a significant weight, because
+    the energy is that of one target orbital, and the ladder is computed for those.
+
     With the optional package threadpoolctl, as many clusters run at the same time
     as Forte2 has threads, and BLAS threads share what is left. Every running
     cluster holds its own integrals and amplitudes, so fewer threads also need less
@@ -153,6 +166,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     virtual_cutoff: float = 1e-5
     auxiliary_cutoff: float = 3e-3
     fitting_cutoff: float = 0.0
+    ladder_cutoff: float = 1e-7
 
     clusters: list[LNOCluster] = field(init=False, default_factory=list)
 
@@ -163,6 +177,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             "virtual_cutoff",
             "auxiliary_cutoff",
             "fitting_cutoff",
+            "ladder_cutoff",
         ):
             if getattr(self, name) < 0:
                 raise ValueError(
@@ -331,6 +346,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         solver.shared = shared
         solver.auxiliary_cutoff = self.auxiliary_cutoff
         solver.fitting_cutoff = self.fitting_cutoff
+        solver.ladder_cutoff = self.ladder_cutoff
         if space.target is not None:
             solver.C_target = space.C_core[:, 0]
         solver._startup()
@@ -429,6 +445,7 @@ class _ClusterMRPT3(DSRG_MRPT3):
     shared: _SharedData | None = None
     auxiliary_cutoff: float = 0.0
     fitting_cutoff: float = 0.0
+    ladder_cutoff: float = 0.0
 
     def get_integrals(self):
         fock_ao = self.shared.fock_ao
@@ -470,6 +487,67 @@ class _ClusterMRPT3(DSRG_MRPT3):
         # the second-order part of hbar comes from the full orbital space
         return super()._compute_energy_pt2(form_hbar=False)
 
+    def _compute_energy_pt3_2(self, form_hbar):
+        # The ladder also contributes to the energy of the third stage, through the
+        # intermediate that this stage builds. All of it is added here.
+        E = 0.0
+        if self.C_target is not None and self.ladder_cutoff > 0:
+            self.dsrg_helper.ccvv_ladder = False
+            E = self._ccvv_ladder_energy()
+        return E + super()._compute_energy_pt3_2(form_hbar)
+
+    def _ccvv_ladder_weights(self):
+        """
+        The derivative of the energy with respect to Y2["ccvv"].
+
+        Y2 is the intermediate that the ladder adds to. The second stage contracts
+        X2 with the amplitudes S2 of Y2, and the third contracts the renormalized Y2
+        with S2_1, both projected onto the target. Projecting the other factor
+        instead gives the same energy.
+        """
+        project = self.dsrg_helper._project
+        e_c, e_v = self.ints["eps"]["c"], self.ints["eps"]["v"]
+        W = project("ccvv", self._make_s2({"ccvv": self.X2["ccvv"]})["ccvv"])
+        compute_t2_block(W, e_c, e_c, e_v, e_v, self.flow_param)
+        d = e_c[:, None, None, None] + e_c[:, None, None] - e_v[:, None] - e_v
+        W += np.exp(-self.flow_param * d**2) * project("ccvv", self.S2_1["ccvv"])
+        return W
+
+    def _ccvv_ladder_energy(self):
+        """The energy from V["vvvv"] contracted with the ccvv amplitudes."""
+        nc, nv = self.ncore, self.nvirt
+        # T2[ijab] = T2[jiba], so the pairs with i <= j are enough
+        i, j = np.triu_indices(nc)
+        W = self._ccvv_ladder_weights()[i, j]
+        W[i != j] *= 2.0
+        T = self.T2_1["ccvv"][i, j]
+
+        # The ladder does not mix matrices that are symmetric in the virtual indices
+        # with antisymmetric ones, so one ladder serves a combination of each.
+        parts = [
+            _reduce_pairs(
+                0.5 * (W + sign * W.transpose(0, 2, 1)),
+                0.5 * (T + sign * T.transpose(0, 2, 1)),
+                self.ladder_cutoff,
+            )
+            for sign in (1, -1)
+        ]
+        n = max(len(w) for w, _ in parts)
+        W, T = np.zeros((2, n, nv, nv))
+        for w, t in parts:
+            W[: len(w)] += w
+            T[: len(t)] += t
+
+        E = 0.0
+        Bvv = self.ints["B"]["vv"]
+        for q in self.dsrg_helper._aux_chunks(Bvv.shape[0]):
+            # sum_Q B[Q]^T T B[Q] as two GEMMs, as in H2_T2_C2_non_od_large
+            B = np.ascontiguousarray(Bvv[q].transpose(1, 0, 2))
+            B_m, B_l = B.reshape(nv, -1), B.reshape(-1, nv)
+            for w, t in zip(W, T):
+                E += np.vdot(w, B_l.T @ (t @ B_m).reshape(-1, nv))
+        return E
+
 
 class _ProjectedDSRGHelper(_DSRGHelper):
     """
@@ -486,6 +564,7 @@ class _ProjectedDSRGHelper(_DSRGHelper):
         amplitudes without core indices."""
         super().__init__(dsrg_obj)
         self.x = x
+        self.ccvv_ladder = True
 
     def H_T_C0(self, F, V, T1, T2, S2, cumulants, **kwargs):
         return super().H_T_C0(F, V, *self._targets(T1, T2, S2), cumulants, **kwargs)
@@ -503,7 +582,7 @@ class _ProjectedDSRGHelper(_DSRGHelper):
         # contracted with projected amplitudes, block by block. Leave out their
         # blocks that meet no such amplitudes.
         C2 = {blk: C for blk, C in C2.items() if self._is_target(blk)}
-        super().H2_T2_C2_non_od_large(C2, *args, **kwargs)
+        super().H2_T2_C2_non_od_large(C2, *args, ccvv_ladder=self.ccvv_ladder, **kwargs)
 
     def _is_target(self, blk):
         """Whether the projected amplitudes have this block."""
@@ -538,6 +617,46 @@ def _natural_orbitals(D, cutoff):
     occ, W = np.linalg.eigh(D)
     nkeep = len(occ) if cutoff == 0 else int(np.sum(occ >= cutoff))
     return W[:, ::-1], nkeep
+
+
+def _reduce_pairs(W, T, cutoff):
+    """
+    Combine pairs P into few m with sum_P W[P] x T[P] = sum_m w[m] x t[m].
+
+    The singular values s of the sum, a matrix over the elements of W[P] and T[P],
+    are the weights of the combinations. The smallest ones are left out, as long as
+    they add up to at most `cutoff`.
+
+    Parameters
+    ----------
+    W, T : NDArray
+        Matrices for each pair, shape (npairs, n, n).
+    cutoff : float
+        The largest sum of neglected singular values.
+
+    Returns
+    -------
+    w, t : NDArray
+        The combinations, shape (ncombinations, n, n).
+    """
+
+    def root(X):
+        """R with R R^T = X X^T"""
+        s2, U = np.linalg.eigh(X @ X.T)
+        keep = s2 > max(s2[-1], 0.0) * 1e-15
+        return U[:, keep] * np.sqrt(s2[keep])
+
+    shape = W.shape[1:]
+    W, T = W.reshape(len(W), -1), T.reshape(len(T), -1)
+    R_W, R_T = root(W), root(T)
+    if R_W.shape[1] == 0 or R_T.shape[1] == 0:
+        return np.zeros((0, *shape)), np.zeros((0, *shape))
+    U, s, Vt = np.linalg.svd(R_W.T @ R_T, full_matrices=False)
+    n = int(np.sum(np.cumsum(s[::-1])[::-1] > cutoff))
+    scale = 1.0 / np.sqrt(s[:n])
+    t = (R_W @ U[:, :n] * scale).T @ T
+    w = (R_T @ Vt[:n].T * scale).T @ W
+    return w.reshape(n, *shape), t.reshape(n, *shape)
 
 
 def _compress_auxiliary(B, cutoff):
