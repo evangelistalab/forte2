@@ -37,8 +37,10 @@ class OrbOptimizer:
         self.U = np.eye(self.C.shape[1], dtype=float)
 
     def get_eri_gaaa(self):
-        self.eri_gaaa = self.fock_builder.two_electron_integrals_gen_block(
-            self.Cgen, *(self.Cact,) * 3
+        # kept for the exchange part of the active Fock matrix
+        self.B_ga = self.fock_builder.B_tensor_gen_block(self.Cgen, self.Cact)
+        self.eri_gaaa = np.einsum(
+            "Qpv,Qtw->ptvw", self.B_ga, self.B_ga[:, self.actv], optimize=True
         )
         return self.eri_gaaa
 
@@ -162,8 +164,12 @@ class OrbOptimizer:
 
     def _compute_Fact(self):
         # [eq (13)]
-        Fact_ao = self.fock_builder.build_active_fock(self.Cact, self.g1)
-        self.Fact = self._transform_ao_operator(Fact_ao, self.Cgen)
+        D = np.einsum("mu,uv,nv->mn", self.Cact, self.g1, self.Cact, optimize=True)
+        J = self.fock_builder.build_J([D])[0]
+        self.Fact = self._transform_ao_operator(J, self.Cgen)
+        self.Fact -= 0.5 * np.einsum(
+            "Qpt,tu,Qqu->pq", self.B_ga, self.g1, self.B_ga, optimize=True
+        )
 
     def _compute_orbgrad(self):
         self._compute_Fact()
@@ -274,6 +280,11 @@ class RelOrbOptimizer(OrbOptimizer):
         self.g1 = g1
         # '2RDM' defined as in [eq (6)]
         self.g2 = g2.swapaxes(1, 2)
+
+    def _compute_Fact(self):
+        # [eq (13)]
+        Fact_ao = self.fock_builder.build_active_fock(self.Cact, self.g1)
+        self.Fact = self._transform_ao_operator(Fact_ao, self.Cgen)
 
     def compute_orbital_lagrangian(self):
         """Return the Hermitian two-component CASSCF orbital Lagrangian."""

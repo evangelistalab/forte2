@@ -4,7 +4,7 @@ import numpy as np
 import scipy as sp
 
 from forte2 import integrals
-from forte2.helpers import logger
+from forte2.helpers import logger, parallel
 from forte2.helpers.matrix_functions import (
     cholesky_pd,
     invsqrt_matrix,
@@ -17,6 +17,8 @@ from .jkbuilder import FockBuilder
 # The size in bytes that the largest temporary array of a contraction aims for.
 _JK_BUFFER = 2 * 1024**3
 _TRANSFORM_BUFFER = 128 * 1024**2
+# Half transforms that multiply at least this many numbers run in parallel.
+_PARALLEL_SIZE = 10**8
 
 
 class FockBuilderScreened(FockBuilder):
@@ -318,8 +320,21 @@ class FockBuilderScreened(FockBuilder):
         """Y[m,i,P] = sum_n C[n,i] (mn|P), with P in a slice of auxiliary functions."""
         data = self._data[:, aux]
         Y = np.empty((self.nbf, C.shape[1], data.shape[1]), dtype=C.dtype)
-        for m, (n, rows) in enumerate(self._partners):
-            np.matmul(C[n].T, data[rows], out=Y[m])
+
+        def transform(functions):
+            for m in functions:
+                n, rows = self._partners[m]
+                np.matmul(C[n].T, data[rows], out=Y[m])
+
+        # Collecting the rows takes as long as the products, and only runs in parallel
+        # this way. Each thread takes functions from all over the molecule.
+        nworkers = 1
+        if data.size * C.shape[1] >= _PARALLEL_SIZE:
+            nworkers = parallel.num_workers(self.nbf)
+        ntasks = 4 * nworkers if nworkers > 1 else 1
+        tasks = [range(i, self.nbf, ntasks) for i in range(ntasks)]
+        for _ in parallel.run_parallel(transform, tasks):
+            pass
         return Y
 
     def _transform(self, C1, C2, ranges, out):
@@ -355,14 +370,22 @@ class FockBuilderScreened(FockBuilder):
     B_tensor_gen_block.__doc__ = FockBuilder.B_tensor_gen_block.__doc__
     B_tensor_gen_block_spinor.__doc__ = FockBuilder.B_tensor_gen_block_spinor.__doc__
 
+    @staticmethod
+    def _b_tensor_pair(gen_block, C1, C2, C3, C4):
+        """B13 and B24, in one pass over the integrals if C3 and C4 are the same."""
+        if C3 is not C4:
+            return gen_block(C1, C3), gen_block(C2, C4)
+        if C1 is C2:
+            return (gen_block(C1, C3),) * 2
+        B = gen_block(np.hstack((C1, C2)), C3)
+        return B[:, : C1.shape[1]], B[:, C1.shape[1] :]
+
     def two_electron_integrals_gen_block(self, C1, C2, C3, C4):
-        B13 = self.B_tensor_gen_block(C1, C3)
-        B24 = self.B_tensor_gen_block(C2, C4)
+        B13, B24 = self._b_tensor_pair(self.B_tensor_gen_block, C1, C2, C3, C4)
         return np.einsum("Pik,Pjl->ijkl", B13, B24, optimize=True)
 
     def two_electron_integrals_gen_block_spinor(self, C1, C2, C3, C4):
-        B13 = self.B_tensor_gen_block_spinor(C1, C3)
-        B24 = self.B_tensor_gen_block_spinor(C2, C4)
+        B13, B24 = self._b_tensor_pair(self.B_tensor_gen_block_spinor, C1, C2, C3, C4)
         return np.einsum("Pik,Pjl->ijkl", B13, B24, optimize=True)
 
     two_electron_integrals_gen_block.__doc__ = (

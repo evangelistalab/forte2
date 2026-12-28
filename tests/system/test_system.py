@@ -6,7 +6,7 @@ import numpy as np
 from scipy.linalg import eigh
 import pytest
 
-from forte2 import RHF, System, X2CParams
+from forte2 import RHF, System, X2CParams, integrals
 from forte2.lib import ints
 from forte2.integrals import LIBCINT_AVAILABLE
 from forte2.system import coords_to_atoms, coords_to_xyz
@@ -471,3 +471,22 @@ def test_with_geometry_is_chainable():
     assert twice.nuclear_repulsion == pytest.approx(
         direct.nuclear_repulsion, abs=1.0e-14
     )
+
+
+def test_hcore_is_computed_once(monkeypatch):
+    """The core Hamiltonian is kept for each geometry, and callers get a copy."""
+    system = System(xyz="H 0 0 0\nH 0 0 1.4", basis_set="sto-3g", unit="bohr")
+    expected = integrals.kinetic(system) + integrals.nuclear(system)
+    H = system.ints_hcore()
+    assert H == pytest.approx(expected, abs=1e-14)
+    H[:] = 0.0
+
+    moved = system.with_geometry([[0, 0, 0], [0, 0, 2.0]])
+    expected_moved = integrals.kinetic(moved) + integrals.nuclear(moved)
+    assert moved.ints_hcore() == pytest.approx(expected_moved, abs=1e-14)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("The integrals must be reused.")
+
+    monkeypatch.setattr(integrals, "nuclear", fail)
+    assert system.ints_hcore() == pytest.approx(expected, abs=1e-14)

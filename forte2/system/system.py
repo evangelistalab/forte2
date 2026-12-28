@@ -197,6 +197,7 @@ class System:
             self._init_basis()
         self._init_gaussian_charges()
         self.nuclear_repulsion = integrals.nuclear_repulsion(self)
+        self._hcore_nr = None
         self._init_x2c()
         _S = integrals.overlap(self)
         self.Xorth, _, info = canonical_orth(_S, self.overlap_ortho_rtol)
@@ -473,9 +474,10 @@ class System:
         if self.x2c.x2c_type is not None:
             H = self.x2c_helper.hcore_x2c()
         else:
-            T = integrals.kinetic(self)
-            V = integrals.nuclear(self)
-            H = T + V
+            # computed once per geometry, and copied because the caller may change it
+            if self._hcore_nr is None:
+                self._hcore_nr = integrals.kinetic(self) + integrals.nuclear(self)
+            H = self._hcore_nr.copy()
         if self.x2c.x2c_type != "so" and self.two_component:
             H = block_diag_2x2(H)
         return H

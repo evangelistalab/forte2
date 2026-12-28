@@ -109,6 +109,7 @@ The logical CPU count includes hyperthreads.
 
 ``LNO_DSRG_MRPT3`` solves as many clusters at the same time as this count, which needs the optional package ``threadpoolctl``.
 Each running cluster holds its own integrals and amplitudes, so lower the count if memory is short.
+SCF and CASSCF with ``df_screening_tol`` (see below) also run faster with ``threadpoolctl``.
 
 Large molecules
 ---------------

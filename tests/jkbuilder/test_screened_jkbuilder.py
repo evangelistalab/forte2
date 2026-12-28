@@ -97,6 +97,33 @@ def test_exchange_in_batches(monkeypatch):
     assert builder.build_K([C])[0] == approx_abs(expected, 1e-9)
 
 
+def test_half_transform_in_parallel(monkeypatch):
+    """The half transform gives the same result in several threads."""
+    system = _system()
+    builder = FockBuilderScreened(system)
+    C = _random((system.nbf, 7))
+    expected = builder.build_K([C])[0]
+    monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
+    monkeypatch.setattr("forte2.jkbuilder.screened_jkbuilder._PARALLEL_SIZE", 0)
+    assert builder.build_K([C])[0] == approx_abs(expected, 1e-10)
+
+
+def test_active_integrals_in_one_pass(monkeypatch):
+    """Integrals with two equal orbital sets pass over the AO integrals once."""
+    system = _system()
+    builder = FockBuilderScreened(system)
+    C, A = _random((system.nbf, 9)), _random((system.nbf, 2))
+    expected = builder.two_electron_integrals_gen_block(C, A, A, A.copy())
+    passes = []
+    transform = builder._half_transform
+    monkeypatch.setattr(
+        builder, "_half_transform", lambda *x: passes.append(1) or transform(*x)
+    )
+    V = builder.two_electron_integrals_gen_block(C, A, A, A)
+    assert V == approx_abs(expected, 1e-10)
+    assert len(passes) == 1
+
+
 def test_dropped_pairs():
     """A shell pair is stored exactly if one of its products reaches the cutoff."""
     system = _system()
