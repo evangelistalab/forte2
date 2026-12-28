@@ -140,7 +140,8 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
 
     Notes
     -----
-    This class extends `DSRG_MRPT2`, which gives the second-order part.
+    This class extends `DSRG_MRPT2`, which gives the second-order part. All equations and
+    approximations are described in ``docs/technical_notes/lno_dsrg_mrpt3.tex``.
 
     The clusters are chosen with the unrelaxed reference and then keep their
     orbitals, so that the energy is a smooth function of the reference while it

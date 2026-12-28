@@ -1,0 +1,1011 @@
+\documentclass[aip,preprint,nofootinbib]{revtex4-1}
+
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{braket}
+\usepackage{xspace}
+\usepackage[capitalize]{cleveref}
+
+\allowdisplaybreaks
+
+\newcommand{\forte}{\textsc{Forte2}\xspace}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\lmo}{\mathcal I}
+\newcommand{\lmoj}{\mathcal J}
+\newcommand{\lmok}{\mathcal K}
+\newcommand{\ED}[1][\lmo]{\mathcal E_{#1}}
+\newcommand{\LIS}[1][\lmo]{\mathcal L_{#1}}
+\newcommand{\PD}{\mathcal P_{\lmo\lmoj}}
+\newcommand{\actv}{\mathcal A}
+\newcommand{\comm}{\mathcal C}
+\newcommand{\proj}{\mathcal Q}
+\newcommand{\cp}[1]{\mathbf{#1}}
+\newcommand{\eps}{\varepsilon}
+\newcommand{\Rs}{\mathcal R}
+\newcommand{\Gs}{\mathcal G}
+\newcommand{\Eh}{E_\mathrm{h}}
+\newcommand{\first}{{[1]}}
+\newcommand{\second}{{[2]}}
+
+\begin{document}
+
+\title{Technical Notes: Local Natural Orbital DSRG-MRPT3}
+
+\author{Forte2 Developers}
+
+\date{\today}
+
+\maketitle
+
+\section{Scope}
+
+This note records the equations implemented in \forte for the local natural
+orbital (LNO) approximation to the third-order driven similarity
+renormalization group multireference perturbation theory, LNO-DSRG-MRPT3, and
+every approximation that separates it from the canonical method.  It covers
+\code{LNO_DSRG_MRPT3} (\code{forte2/dsrg/dsrg_lno.py},
+\code{lno_orbitals.py}, \code{lno_cluster.py}, and \code{lno_domains.py}) and
+the screened density-fitted integrals that it uses for large molecules
+(\code{forte2/jkbuilder/screened_jkbuilder.py}).
+
+The structure follows the LNO-CCSD(T) family of Nagy, K\'allay, and
+co-workers,\cite{Nagy2018,Szabo2023,Nagy2024} and so does the notation, which
+is that of Szab\'o \emph{et al.}\cite{Szabo2023} wherever a quantity has a
+counterpart there.  \Cref{sec:differences} lists where the two methods differ.
+
+Only the nonrelativistic, spin-adapted implementation exists.  Its assumptions
+are real restricted spatial orbitals, a complete or generalized active space
+reference (possibly averaged over states), density-fitted two-electron
+integrals, and no point-group symmetry.
+
+\Cref{sec:canonical} summarizes the canonical equations.  \Cref{sec:ansatz}
+rewrites them exactly as a sum over localized orbitals and truncates each
+contribution.  \Cref{sec:ed} gives the local second-order energy,
+\cref{sec:integrals} the integrals, and \cref{sec:summary} collects all
+approximations with their thresholds and the errors observed so far.
+
+\section{Notation}
+\label{sec:notation}
+
+\subsection{Orbitals}
+
+The occupied orbitals of a single-reference method become the doubly occupied
+core orbitals here, and keep the letters $i,j,\ldots$  The active orbitals are
+new.  Bold letters stand for the composite hole and particle spaces.
+\begin{center}
+\begin{tabular}{ll}
+\hline\hline
+Symbol & Orbitals \\
+\hline
+$i,j,k,l$ & semicanonical core (doubly occupied) \\
+$u,v,w,x,y,z$ & semicanonical active \\
+$a,b,c,d$ & semicanonical virtual \\
+$\cp i,\cp j,\ldots$ & composite holes, core $\cup$ active \\
+$\cp a,\cp b,\ldots$ & composite particles, active $\cup$ virtual \\
+$p,q,r,s$ & general \\
+$\lmo,\lmoj,\lmok$ & localized core orbitals (LMOs) \\
+$\tilde i,\tilde a,\ldots$ & semicanonical core and virtual in the extended domain (ED) $\ED$ \\
+$\bar i,\bar a,\ldots$ & local natural orbitals (LNOs) \\
+$\underline i,\underline a,\ldots$ & semicanonical core and virtual in the local interacting subspace (LIS) $\LIS$ \\
+$\mu,\nu,\rho,\sigma$ & atomic orbitals (AOs) \\
+$X,Y$ & auxiliary functions \\
+\hline\hline
+\end{tabular}
+\end{center}
+The central LMO of a domain is called the target in the source code.  The symbol
+$\actv$ labels the contribution of the amplitudes without core indices, which has
+a subspace $\LIS[\actv]$ of its own.  A superscript in brackets, as in
+$t_{ij}^{ab\first}$, is the perturbation order.
+
+Two-electron integrals are $v_{pq}^{rs}=\braket{pq|rs}=(pr|qs)$ in Dirac and
+Mulliken notation, and $s$ without indices is the flow parameter.  Repeated
+indices that do not appear on the left-hand side are summed over.
+
+\subsection{Thresholds}
+
+\begin{center}
+\begin{tabular}{lllll}
+\hline\hline
+Symbol & Option & Default & Ref.~\onlinecite{Szabo2023} & Controls \\
+\hline
+$\eps_o$ & \code{core_cutoff} & $10^{-5}$ & $10^{-5}$ & core LNOs \\
+$\eps_v$ & \code{virtual_cutoff} & $10^{-5}$ & $10^{-6}$ & virtual LNOs \\
+$\eps_\mathrm{NAF}$ [$\Eh$] & \code{auxiliary_cutoff} & $3\times10^{-3}$ & $10^{-2}$ & natural auxiliary functions \\
+$\eps_\mathrm{fit}$ & \code{fitting_cutoff} & $0$ & & fitting atoms of the LIS \\
+$\eps_L$ [a.u.] & \code{ladder_cutoff} & $10^{-7}$ & & reduced ladder \\
+$\eps_w$ [$\Eh$] & \code{pt2_pair_cutoff} & $10^{-6}$ & $10^{-5}$ & strong pairs \\
+$\eps_v^\mathrm{ED}$ & \code{pt2_virtual_cutoff} & $10^{-7}$ & & virtual orbitals of the ED \\
+$\eps_\mathrm{AO}$ [a.u.] & \code{df_screening_tol} & off & & AO pairs (option of \code{System}) \\
+\hline\hline
+\end{tabular}
+\end{center}
+A zero threshold switches the corresponding approximation off.  The pair energy
+that is compared with $\eps_w$ is defined differently from
+Ref.~\onlinecite{Szabo2023}, see \cref{eq:dipole}.
+
+\section{Canonical DSRG-MRPT3}
+\label{sec:canonical}
+
+\subsection{Reference and semicanonical orbitals}
+
+The reference enters through its spin-free one-particle density matrix
+$\gamma_{uv}$, the hole density matrix $\eta_{uv}=2\delta_{uv}-\gamma_{uv}$, and the
+two- and three-body density cumulants.  With the spin-free density matrices
+$\gamma_{uv}^{xy}$ and $\gamma_{uvw}^{xyz}$ they are
+\begin{align}
+ \lambda_{uv}^{xy}
+ ={}& \gamma_{uv}^{xy}-\gamma_{ux}\gamma_{vy}
+     +\tfrac12\gamma_{uy}\gamma_{vx},
+ \\
+ \lambda_{uvw}^{xyz}
+ ={}& \gamma_{uvw}^{xyz}
+   -\gamma_{ux}\gamma_{vw}^{yz}-\gamma_{vy}\gamma_{uw}^{xz}
+   -\gamma_{wz}\gamma_{uv}^{xy}
+ \nonumber\\
+ &+\tfrac12\bigl(
+    \gamma_{uy}\gamma_{vw}^{xz}+\gamma_{uz}\gamma_{vw}^{yx}
+   +\gamma_{vx}\gamma_{uw}^{yz}+\gamma_{vz}\gamma_{uw}^{xy}
+   +\gamma_{wx}\gamma_{uv}^{zy}+\gamma_{wy}\gamma_{uv}^{xz}\bigr)
+ \nonumber\\
+ &+2\gamma_{ux}\gamma_{vy}\gamma_{wz}
+  -\gamma_{ux}\gamma_{vz}\gamma_{wy}
+  -\gamma_{uz}\gamma_{vy}\gamma_{wx}
+  -\gamma_{uy}\gamma_{vx}\gamma_{wz}
+ \nonumber\\
+ &+\tfrac12\bigl(\gamma_{uy}\gamma_{vz}\gamma_{wx}
+  +\gamma_{uz}\gamma_{vx}\gamma_{wy}\bigr).
+\end{align}
+For several states, the density matrices are averaged before the cumulants are
+formed.\cite{Li2018}  The option \code{cumulant_approximation} can drop
+$\lambda_{uvw}^{xyz}$, or parts of $\lambda_{uv}^{xy}$ and $\gamma_{uv}$ as
+well.\cite{Huang2023}
+
+The generalized Fock matrix is
+\begin{equation}
+ f_p^q=h_{pq}
+ +\sum_{j}\bigl[2(pq|jj)-(pj|jq)\bigr]
+ +\sum_{uv}\gamma_{uv}\bigl[(pq|uv)-\tfrac12(pu|vq)\bigr],
+ \label{eq:fock}
+\end{equation}
+where $j$ includes the frozen core orbitals.  Its core, active, and virtual
+diagonal blocks (for a generalized active space, one block per subspace) are
+diagonalized separately, which defines the semicanonical orbitals and their energies $\eps_p=f_p^p$.  With the bare active-space Hamiltonian
+$h_{uv}^\mathrm{act}$ and the inactive energy $E_\mathrm{core}$, the energy of
+the reference is
+\begin{equation}
+ E_\mathrm{ref}=E_\mathrm{core}+\sum_{uv}h_{uv}^\mathrm{act}\gamma_{uv}
+ +\tfrac12\sum_{uvxy}v_{uv}^{xy}\gamma_{uv}^{xy}.
+\end{equation}
+
+\subsection{First-order amplitudes}
+
+With the denominators
+$\Delta_{\cp i}^{\cp a}=\eps_{\cp i}-\eps_{\cp a}$ and
+$\Delta_{\cp i\cp j}^{\cp a\cp b}
+=\eps_{\cp i}+\eps_{\cp j}-\eps_{\cp a}-\eps_{\cp b}$, define the regularizers
+\begin{equation}
+ \Rs(\Delta)=\frac{1-e^{-s\Delta^2}}{\Delta},
+ \qquad
+ \Gs(\Delta)=e^{-s\Delta^2}.
+ \label{eq:regularizers}
+\end{equation}
+The first is evaluated from its Taylor series when
+$\sqrt s\,|\Delta|\le10^{-3}$.  The first-order amplitudes are\cite{Li2015,Li2017}
+\begin{align}
+ t_{\cp i\cp j}^{\cp a\cp b\first}
+ &=v_{\cp i\cp j}^{\cp a\cp b}\,\Rs(\Delta_{\cp i\cp j}^{\cp a\cp b}),
+ \label{eq:t2}\\
+ t_{\cp i}^{\cp a\first}
+ &=\hat f_{\cp i}^{\cp a}[s^\first]\,\Rs(\Delta_{\cp i}^{\cp a}),
+ \label{eq:t1}
+\end{align}
+and those with only active indices are zero.  The spin-adapted combination of the
+amplitudes and the Fock matrix with its active-space correction are
+\begin{align}
+ s_{\cp i\cp j}^{\cp a\cp b}
+ &=2t_{\cp i\cp j}^{\cp a\cp b}-t_{\cp i\cp j}^{\cp b\cp a},
+ \label{eq:s2}\\
+ \hat f_{\cp i}^{\cp a}[s]
+ &=f_{\cp i}^{\cp a}+\tfrac12\sum_{vw}
+   s_{\cp iv}^{\cp aw}\,[\mathbf f,\boldsymbol\gamma]_{wv},
+ \qquad
+ [\mathbf f,\boldsymbol\gamma]=\mathbf f\boldsymbol\gamma-\boldsymbol\gamma\mathbf f
+ \text{ in the active space.}
+ \label{eq:fhat}
+\end{align}
+
+\subsection{Energy}
+
+Let $\hat T$ be an excitation operator with the amplitudes above and
+$\hat A=\hat T-\hat T^\dagger$.  All working equations use the scalar, one-body,
+and two-body parts of the commutator with a Hermitian operator $\hat H$,
+\begin{equation}
+ \comm_0[H,T]=\braket{[\hat H,\hat T]},\qquad
+ \comm_{p}^{q}[H,T],\qquad
+ \comm_{pq}^{rs}[H,T],
+ \label{eq:kernels}
+\end{equation}
+so that $[\hat H,\hat A]$ is $\comm[H,T]$ plus its transpose, and
+$\braket{[\hat H,\hat A]}=2\comm_0[H,T]$.  \Cref{app:kernels} gives the
+components that contribute to the energy and to the effective Hamiltonian.
+
+The zeroth-order Hamiltonian $\hat H^{(0)}$ has the diagonal blocks of the Fock
+matrix, and $\hat H^{(1)}$ has its off-diagonal blocks and all two-electron
+integrals.  The energy through third order is\cite{Li2017}
+\begin{align}
+ E={}&E_\mathrm{ref}+E^{(2)}+E^{(3)}_1+E^{(3)}_2+E^{(3)}_3,
+ \label{eq:energy}\\
+ E^{(2)}={}&\tfrac12\braket{[\hat H^{(1)}+\bar H^{(1)},\hat A^{(1)}]}
+   =\comm_0[X,T^\first],
+ \label{eq:e2}\\
+ E^{(3)}_1={}&-\tfrac1{12}
+   \braket{[[[\hat H^{(0)},\hat A^{(1)}],\hat A^{(1)}],\hat A^{(1)}]}
+   =\tfrac16\,\comm_0[O,T^\first],
+ \label{eq:e31}\\
+ E^{(3)}_2={}&\tfrac12\braket{[\hat H^{(1)}+\bar H^{(1)},\hat A^{(2)}]}
+   =\comm_0[X,T^\second],
+ \label{eq:e32}\\
+ E^{(3)}_3={}&\tfrac12\braket{[\bar H^{(2)},\hat A^{(1)}]}
+   =\comm_0[\bar Y,T^\first].
+ \label{eq:e33}
+\end{align}
+Only the hole--particle blocks of the intermediates $X$, $O$, and $\bar Y$ are
+needed.  The once-renormalized Hamiltonian
+$X=\hat H^{(1)}+\bar H^{(1)}=2\hat H^{(1)}+[\hat H^{(0)},\hat A^{(1)}]$ has the
+elements
+\begin{equation}
+ x_{\cp i\cp j}^{\cp a\cp b}
+ =v_{\cp i\cp j}^{\cp a\cp b}
+   \bigl[1+\Gs(\Delta_{\cp i\cp j}^{\cp a\cp b})\bigr],
+ \qquad
+ x_{\cp i}^{\cp a}
+ =f_{\cp i}^{\cp a}
+  +\hat f_{\cp i}^{\cp a}[s^\first]\,\Gs(\Delta_{\cp i}^{\cp a}).
+ \label{eq:x}
+\end{equation}
+The other two come from the nested commutators
+\begin{align}
+ O&=-[[\hat H^{(0)},\hat A^{(1)}],\hat A^{(1)}],
+ \label{eq:o}\\
+ Y&=\tfrac12[\hat H^{(1)}+\bar H^{(1)},\hat A^{(1)}]
+   =[\hat H^{(1)},\hat A^{(1)}]-\tfrac12O,
+ \label{eq:y}
+\end{align}
+where the integrals of $\hat H^{(1)}$ now include all blocks.  The second-order
+amplitudes and the hole--particle part of $\bar H^{(2)}=Y+[\hat H^{(0)},\hat A^{(2)}]$
+are
+\begin{align}
+ t_{\cp i\cp j}^{\cp a\cp b\second}
+ &=y_{\cp i\cp j}^{\cp a\cp b}\,\Rs(\Delta_{\cp i\cp j}^{\cp a\cp b}),
+ &
+ t_{\cp i}^{\cp a\second}
+ &=\hat y_{\cp i}^{\cp a}[s^\second]\,\Rs(\Delta_{\cp i}^{\cp a}),
+ \label{eq:t2nd}\\
+ \bar y_{\cp i\cp j}^{\cp a\cp b}
+ &=y_{\cp i\cp j}^{\cp a\cp b}\,\Gs(\Delta_{\cp i\cp j}^{\cp a\cp b}),
+ &
+ \bar y_{\cp i}^{\cp a}
+ &=\hat y_{\cp i}^{\cp a}[s^\second]\,\Gs(\Delta_{\cp i}^{\cp a}),
+ \label{eq:ybar}
+\end{align}
+with $\hat y[s]$ defined by \cref{eq:fhat} with $y_{\cp i}^{\cp a}$ in place of
+$f_{\cp i}^{\cp a}$.
+
+The approximations of the parent method are that every commutator in
+\cref{eq:o,eq:y} keeps at most two-body operators, and that no cumulants beyond
+the third are needed.  They are the same in the LNO variant.
+
+The largest second-order terms have at most one active index.  They need
+$x_{\cp i\cp j}^{\cp a\cp b}$ and $s_{\cp i\cp j}^{\cp a\cp b\first}$ only one core
+orbital at a time, and are never stored:
+\begin{equation}
+ E^{(2)}=E^{(2)}_\mathrm{small}
+ +\sum_{ijab}x_{ij}^{ab}s_{ij}^{ab}
+ +\sum_{iuvab}\gamma_{uv}\,x_{iu}^{ab}s_{iv}^{ab}
+ +\sum_{ijuva}\eta_{uv}\,x_{ij}^{ua}s_{ij}^{va}.
+ \label{eq:e2large}
+\end{equation}
+$E^{(2)}_\mathrm{small}$ collects the remaining 29 terms of \cref{eq:c0}.
+
+\subsection{Effective Hamiltonian and reference relaxation}
+\label{sec:hbar}
+
+The active-space part of the transformed Hamiltonian is built from the same
+intermediates,
+\begin{align}
+ \bar H_u^v&=f_u^v+\sum_n c_n\bigl(\comm_u^v[Z_n,T_n]+\comm_v^u[Z_n,T_n]\bigr),
+ \label{eq:hbar1}\\
+ \bar H_{uv}^{xy}&=v_{uv}^{xy}
+ +\sum_n c_n\bigl(\comm_{uv}^{xy}[Z_n,T_n]+\comm_{xy}^{uv}[Z_n,T_n]\bigr),
+ \label{eq:hbar2}
+\end{align}
+where $(c_n,Z_n,T_n)$ runs over
+$(\tfrac12,X,T^\first)$, $(\tfrac1{12},O,T^\first)$, $(\tfrac12,X,T^\second)$, and
+$(\tfrac12,\bar Y,T^\first)$.  Undoing the normal ordering gives the scalar and the
+one-body operator that a CI solver expects,
+\begin{align}
+ \bar h_{uv}&=\bar H_u^v
+ -\tfrac12\sum_{xy}\bigl(2\bar H_{ux}^{vy}-\bar H_{ux}^{yv}\bigr)\gamma_{yx},
+ \\
+ \bar h_0&=E-\sum_{uv}\bar H_u^v\gamma_{uv}
+ +\tfrac14\sum_{uvxy}\bigl(2\bar H_{ux}^{vy}-\bar H_{ux}^{yv}\bigr)
+   \gamma_{vu}\gamma_{yx}
+ -\tfrac12\sum_{uvxy}\bar H_{xy}^{uv}\lambda_{uv}^{xy}.
+\end{align}
+Diagonalizing $\bar h_0+\bar h_{uv}\hat E_{uv}+\tfrac12\bar H_{uv}^{xy}\hat E_{ux,vy}$ in the
+active space gives the relaxed reference and its energy.  The equations can be
+solved again with the density matrices of the relaxed reference until the energy
+converges.
+
+\section{LNO-DSRG-MRPT3}
+\label{sec:ansatz}
+
+\subsection{Exact split into contributions of localized orbitals}
+\label{sec:split}
+
+The kernels in \cref{eq:kernels} are linear in the amplitudes $T$, so any
+resolution of the identity on their core indices splits the energy and the
+effective Hamiltonian exactly.  Let
+$U_{i\lmo}$ be the orthogonal rotation from semicanonical to localized core
+orbitals, and $P^\lmo_{ij}=U_{i\lmo}U_{j\lmo}$.  Define
+\begin{align}
+ (\proj_\lmo t)_i^{\cp a}&=\sum_kP^\lmo_{ik}t_k^{\cp a},
+ \qquad
+ (\proj_\lmo t)_{iv}^{\cp a\cp b}=\sum_kP^\lmo_{ik}t_{kv}^{\cp a\cp b},
+ \label{eq:proj1}\\
+ (\proj_\lmo t)_{ij}^{\cp a\cp b}
+ &=\tfrac12\sum_k\bigl(P^\lmo_{ik}t_{kj}^{\cp a\cp b}
+   +P^\lmo_{jk}t_{ik}^{\cp a\cp b}\bigr),
+ \label{eq:proj2}
+\end{align}
+with $\proj_\lmo t=0$ for amplitudes without core indices, and let $\proj_\actv$
+keep just the latter.  Then $\sum_\lmo\proj_\lmo+\proj_\actv=1$.  Amplitudes with
+two core indices share their contribution equally between both, which preserves
+$t_{ij}^{\cp a\cp b}=t_{ji}^{\cp b\cp a}$.  The energy becomes
+\begin{align}
+ E&=E_\mathrm{ref}+\sum_{\lmo}\bigl(\delta E^{(2)}_\lmo+\delta E^{(3)}_\lmo\bigr)
+   +\delta E^{(2)}_\actv+\delta E^{(3)}_\actv,
+ \label{eq:split}\\
+ \delta E^{(2)}_\lmo&=\comm_0[X,\proj_\lmo T^\first],
+ \label{eq:de2}\\
+ \delta E^{(3)}_\lmo&=\tfrac16\comm_0[O,\proj_\lmo T^\first]
+  +\comm_0[X,\proj_\lmo T^\second]+\comm_0[\bar Y,\proj_\lmo T^\first],
+ \label{eq:de3}
+\end{align}
+and likewise for $\actv$, $\bar H_u^v$, and $\bar H_{uv}^{xy}$.  Only the outermost
+amplitudes are projected.  The intermediates $X$, $O$, $Y$, and $\bar Y$ contain all
+amplitudes.  Nothing has been approximated so far.
+
+\subsection{The LNO energy}
+
+Each term $\delta E_\lmo$ is short ranged.  The third-order part is
+evaluated with the canonical equations in the LIS of $\lmo$, a small set of
+orbitals that contains all active orbitals, the central LMO, and the core and
+virtual LNOs that interact with it most strongly.  The second-order part is
+evaluated in the full orbital space of the molecule or in the EDs of
+\cref{sec:ed}.  In the form of Eqs.~(5) and (6) of Ref.~\onlinecite{Szabo2023},
+\begin{align}
+ E^\text{LNO}
+ &=E_\mathrm{ref}+\sum_{\mathcal M\in\{\lmo\},\actv}
+ \Bigl[\delta E^{(2)}_{\mathcal M}(\LIS[\mathcal M])
+      +\delta E^{(3)}_{\mathcal M}(\LIS[\mathcal M])
+      +\Delta E^{(2)}_{\mathcal M}\Bigr],
+ \label{eq:lno1}\\
+ \Delta E^{(2)}_{\mathcal M}
+ &=\delta E^{(2)}_{\mathcal M}-\delta E^{(2)}_{\mathcal M}(\LIS[\mathcal M]).
+\end{align}
+The second-order energies of the LISs cancel, so what is computed is
+\begin{equation}
+ \boxed{
+ E^\text{LNO}=E_\mathrm{ref}+E^{(2)}
+ +\sum_{\lmo}\delta E^{(3)}_\lmo(\LIS)
+ +\delta E^{(3)}_\actv(\LIS[\actv])
+ }
+ \label{eq:lno}
+\end{equation}
+and the LNO truncation affects the third-order terms only.  The effective
+Hamiltonian is assembled in the same way: its second-order part comes with $E^{(2)}$,
+and its third-order part is summed over the LISs.
+
+\subsection{Localized core orbitals}
+
+The core orbitals are intrinsic bond orbitals.\cite{Knizia2013}  With the charge
+matrices $Q^A_{\lmo\lmoj}$ of atom $A$ in the basis of the intrinsic atomic orbitals
+of the frozen core, core, and active orbitals together, they maximize
+\begin{equation}
+ \sum_A\sum_\lmo\bigl(Q^A_{\lmo\lmo}\bigr)^4 .
+\end{equation}
+Frozen core and active orbitals are not mixed with the core orbitals.  The
+functional does not distinguish orbitals with the same charges on all atoms, such
+as two lone pairs of one atom, from their linear combinations.  To make the
+orbitals unique, those connected by
+\begin{equation}
+ \max_A\sqrt{\bigl(Q^A_{\lmo\lmo}-Q^A_{\lmoj\lmoj}\bigr)^2
+ +4\bigl(Q^A_{\lmo\lmoj}\bigr)^2}<10^{-3}
+\end{equation}
+form a set, and each set is rotated to diagonalize its block of the Fock matrix.
+This rotation is not an approximation, because \cref{eq:split} holds for any
+orthogonal $U_{i\lmo}$.
+
+\subsection{Local natural orbitals}
+\label{sec:lnos}
+
+The LNOs of $\lmo$ are eigenvectors of densities of the first-order amplitudes
+that have the central LMO as one of their hole indices,
+\begin{align}
+ D^\lmo_{jk}&=2\sum_{\cp a\cp b}
+  t_{\lmo j}^{\cp a\cp b\first}\,t_{\lmo k}^{\cp a\cp b\first},
+ \label{eq:docc}\\
+ D^\lmo_{ab}&=2\sum_{\cp j\cp c}\bigl(
+  t_{\lmo\cp j}^{a\cp c\first}\,t_{\lmo\cp j}^{b\cp c\first}
+ +t_{\lmo\cp j}^{\cp ca\first}\,t_{\lmo\cp j}^{\cp cb\first}\bigr).
+ \label{eq:dvirt}
+\end{align}
+As in Ref.~\onlinecite{Szabo2023}, $D^\lmo_{\lmo k}$ and $D^\lmo_{j\lmo}$ are set to
+zero, so that the central LMO is kept as it is.  The core part of the LIS consists
+of the central LMO and the eigenvectors of $D^\lmo_{jk}$ with an occupation number of
+at least $\eps_o$, and the virtual part of the eigenvectors of $D^\lmo_{ab}$ with
+at least $\eps_v$.  At least one virtual LNO is kept.
+
+These densities are positive semidefinite.  Compared with the second-order density
+matrix, they leave out the exchange terms $t_{\lmo j}^{ab}t_{\lmo k}^{ba}$ and the
+weights $\gamma_{uv}$, $\eta_{uv}$, and $\lambda_{uv}^{xy}$ of the active indices.  They
+only choose the orbitals and do not enter the energy.
+
+For the amplitudes without core indices, which form a single contribution, the
+densities are
+\begin{align}
+ D^\actv_{ij}&=2\sum_{u\cp a\cp b}
+  t_{iu}^{\cp a\cp b\first}\,t_{ju}^{\cp a\cp b\first},
+ \\
+ D^\actv_{ab}&=2\sum_{uv}\Bigl[\sum_c\bigl(
+  t_{uv}^{ac\first}t_{uv}^{bc\first}+t_{uv}^{ca\first}t_{uv}^{cb\first}\bigr)
+ +\sum_wt_{uv}^{wa\first}t_{uv}^{wb\first}\Bigr].
+\end{align}
+
+\subsection{Equations in the LIS}
+\label{sec:lis}
+
+The LNOs are semicanonicalized with the Fock matrix of \cref{eq:fock}, which is
+that of the whole molecule and is not rebuilt.  The active orbitals and the
+density matrices and cumulants are those of the molecule as well.  The canonical
+equations of \cref{sec:canonical} are then solved in the basis
+$\{\underline i\}\cup\{u\}\cup\{\underline a\}$ to obtain $X$, $O$, $Y$, and
+$\bar Y$, and \cref{eq:de3} is evaluated with
+$U_{\underline i\lmo}=\braket{\underline i|\lmo}$.
+
+Projected amplitudes of $\lmo$ always have a core index, and those of $\actv$ never
+do.  The commutator kernels therefore skip the blocks of $Y$ that meet no projected
+amplitudes: $y_{uv}^{ab}$ and $y_{uv}^{wa}$ for $\LIS$, and the blocks with core
+indices for $\LIS[\actv]$.  This is done for the integrals with three or four virtual
+indices, which dominate the cost, and is exact.
+
+\subsection{Natural auxiliary functions}
+
+The three-index integrals of a LIS are
+\begin{equation}
+ B_{pq,X}=\sum_Y(L^{-1})_{XY}(Y|pq),
+ \qquad
+ (pq|rs)=\sum_XB_{pq,X}B_{rs,X},
+ \label{eq:b}
+\end{equation}
+where $V_{XY}=(X|Y)$ and $\mathbf V=\mathbf L\mathbf L^\mathsf T$.  The auxiliary
+index is compressed with natural auxiliary functions (NAFs),\cite{Kallay2014} the
+eigenvectors $N_{XZ}$ of
+\begin{equation}
+ W_{XY}=\sum_{pq}^{\LIS}B_{pq,X}B_{pq,Y}
+ \label{eq:naf}
+\end{equation}
+with an eigenvalue of at least $\eps_\mathrm{NAF}$, and
+$B_{pq,Z}\leftarrow\sum_XB_{pq,X}N_{XZ}$.  The sum runs over all pairs of core,
+active, and virtual orbitals of the LIS.  Reference~\onlinecite{Szabo2023} sums over
+$p\le q$, so that the same threshold keeps somewhat more functions here.
+
+\subsection{Local density fitting in the LIS}
+\label{sec:lisfit}
+
+With $\eps_\mathrm{fit}>0$, only auxiliary functions on nearby atoms fit the
+integrals of a LIS.  An atom $A$ with $n_A$ basis functions is nearby if the orbitals
+of the LIS span a fraction of its basis of at least $\eps_\mathrm{fit}$,
+\begin{equation}
+ \frac1{n_A}\sum_{\mu\in A}\sum_p^{\LIS}
+ \bigl[(\mathbf S^{1/2}\mathbf C)_{\mu p}\bigr]^2\ge\eps_\mathrm{fit},
+\end{equation}
+where $\mathbf S$ is the AO overlap matrix.  The integrals are those of
+\cref{eq:localfit} with $\mathcal D$ the functions on these atoms.
+
+\subsection{Reduced particle--particle ladder}
+\label{sec:ladder}
+
+The most expensive term in a large LIS is the ladder of the amplitudes with two core
+indices in \cref{eq:y},
+\begin{equation}
+ y_{\underline{ij}}^{\underline{ab}}\leftarrow
+ \mathbb L(t)_{\underline{ij}}^{\underline{ab}}
+ =\sum_{\underline{cd}}(\underline a\underline c|\underline b\underline d)\,
+   t_{\underline{ij}}^{\underline{cd}\first}
+ =\sum_X\sum_{\underline{cd}}B_{\underline{ac},X}\,
+   t_{\underline{ij}}^{\underline{cd}\first}\,B_{\underline{db},X}.
+ \label{eq:ladder}
+\end{equation}
+The block $y_{\underline{ij}}^{\underline{ab}}$ enters $\comm_0$, but neither
+$\comm_u^v$ nor $\comm_{uv}^{xy}$, see \cref{eq:c1,eq:c2}.  It is thus needed only
+through the energy, which is linear in it.  Collecting its coefficient in
+$E^{(3)}_2$ and $E^{(3)}_3$ gives the exact contribution of the ladder,
+\begin{align}
+ \delta E^\mathrm{lad}_\lmo
+ &=\sum_{\underline{ijab}}W_{\underline{ij}}^{\underline{ab}}\,
+   \mathbb L(t)_{\underline{ij}}^{\underline{ab}},
+ \label{eq:elad}\\
+ W_{\underline{ij}}^{\underline{ab}}
+ &=\Rs(\Delta_{\underline{ij}}^{\underline{ab}})
+   \bigl[\proj_\lmo(2x-x^\mathrm{T})\bigr]_{\underline{ij}}^{\underline{ab}}
+  +\Gs(\Delta_{\underline{ij}}^{\underline{ab}})
+   \bigl[\proj_\lmo s^\first\bigr]_{\underline{ij}}^{\underline{ab}},
+ \label{eq:w}
+\end{align}
+with $(x^\mathrm{T})_{ij}^{ab}=x_{ij}^{ba}$.  Here the projector acts on the factor
+that is not multiplied by the ladder, which it can because it commutes with the
+exchange of $a$ and $b$ and is symmetric.
+
+The ladder acts only on the virtual indices.  Pairs $P=(\underline i\le\underline j)$
+can therefore be replaced by linear combinations.  With the weight
+$2-\delta_{\underline{ij}}$ included in $W_P$, and separately for the parts of
+$\mathbf W_P$ and $\mathbf t_P$ that are symmetric and antisymmetric in the virtual
+indices, which the ladder does not mix, the singular value decomposition
+\begin{equation}
+ \sum_P\mathbf W_P\otimes\mathbf t_P=\sum_m\sigma_m\,\mathbf w_m\otimes\boldsymbol\tau_m
+ \label{eq:svd}
+\end{equation}
+is truncated to the largest $M$ singular values so that
+$\sum_{m>M}\sigma_m\le\eps_L$.  It is obtained from the eigenvectors of the pair--pair
+matrices $\sum_{\underline{ab}}W_P^{\underline{ab}}W_{P'}^{\underline{ab}}$ and
+$\sum_{\underline{ab}}t_P^{\underline{ab}}t_{P'}^{\underline{ab}}$, and
+\begin{equation}
+ \delta E^\mathrm{lad}_\lmo\approx\sum_{m\le M}\sigma_m
+ \sum_X\operatorname{Tr}\bigl[\mathbf w_m^\mathsf T\,
+ \mathbf B_X\,\boldsymbol\tau_m\,\mathbf B_X\bigr],
+\end{equation}
+where $\mathbf B_X$ has the elements $B_{\underline{ab},X}$.
+Because the energy is that of a single LMO, few combinations have a significant
+weight.  Their number was about one sixth of the number of pairs in the largest
+systems tested.  One symmetric and one antisymmetric combination share a ladder,
+because their cross terms vanish.
+
+\section{Second-order energy in extended domains}
+\label{sec:ed}
+
+For extended molecules, $E^{(2)}$ and the densities of \cref{sec:lnos} are computed in
+an ED for each LMO instead of the full orbital space.  Only the three large terms of
+\cref{eq:e2large} are treated this way.  $E^{(2)}_\mathrm{small}$ needs only integrals
+with at least two active indices, and is computed for the whole molecule.  The
+option \code{local_pt2} selects the EDs.  Its default \code{"auto"} uses them if the
+integrals are screened (\cref{sec:screening}), $\eps_o$ and $\eps_v$ are not zero, and
+the average ED of \cref{sec:candidates} has at most half of the LMOs.  An object makes
+this choice once for a molecule and keeps it for displaced geometries.
+
+\subsection{Candidate pairs}
+\label{sec:candidates}
+
+Each LMO has the position $\mathbf R_\lmo=\braket{\lmo|\mathbf r|\lmo}$.  If atoms with
+a Mulliken population of $\lmo$ above $0.02$ lie more than 3~\AA\ from it, the positions
+of all atoms with such a population replace it.  This is the case for orbitals that
+cannot be localized, and always for the set of active orbitals.  The atoms within
+3~\AA\ of these positions, or at least the nearest one, form the atom list of the LMO.  The virtual orbitals of its
+primary domain are spanned by the projected AOs
+\begin{equation}
+ \ket{a_\mu}\propto\sum_a\ket a\braket{a|\mu},\qquad\mu\in\text{atom list},
+ \label{eq:pao}
+\end{equation}
+normalized, orthogonalized by discarding singular values below $10^{-3}$, and
+semicanonicalized.
+
+The pair energies of the primary domains $\PD$ are estimated from the dipole--dipole
+term of the multipole expansion,\cite{Nagy2016}
+\begin{align}
+ \delta E_{\lmo\lmoj}(\PD)
+ &=2\sum_{\tilde a_\lmo\tilde b_\lmoj}
+ \bigl[(\tilde a_\lmo\lmo|\tilde b_\lmoj\lmoj)^{[2]}\bigr]^2\,
+ \frac{1-e^{-2s\Delta^2}}{\Delta},
+ \label{eq:dipole}\\
+ (\tilde a_\lmo\lmo|\tilde b_\lmoj\lmoj)^{[2]}
+ &=\frac{\mathbf d_{\lmo\tilde a}\cdot\mathbf d_{\lmoj\tilde b}
+ -3(\mathbf d_{\lmo\tilde a}\cdot\mathbf e)
+   (\mathbf d_{\lmoj\tilde b}\cdot\mathbf e)}{R^3},
+\end{align}
+with $\Delta=f_\lmo^\lmo+f_\lmoj^\lmoj-\eps_{\tilde a}-\eps_{\tilde b}$, the transition
+dipoles $\mathbf d_{\lmo\tilde a}=\braket{\lmo|\mathbf r|\tilde a}$, and the shortest
+vector $R\,\mathbf e$ between the positions of the two LMOs.  The factor
+$(1-e^{-2s\Delta^2})/\Delta=\Rs(\Delta)[1+\Gs(\Delta)]$ replaces the inverse denominator
+of MP2.  \Cref{eq:dipole} is the share of $\lmo$ in the pair energy, which is half of
+the pair energy of Ref.~\onlinecite{Szabo2023}.
+
+A pair is a candidate if $R<4$~\AA\ or
+$|\delta E_{\lmo\lmoj}(\PD)|\ge0.1\,\eps_w$.  The active orbitals are treated like one
+more LMO, with \cref{eq:dipole} summed over them and $\eps_u$ in place of
+$f_\lmoj^\lmoj$.  Their occupations are left out on purpose, because amplitudes with an
+empty or a doubly occupied active orbital may not contribute to the energy but still
+contribute to $\bar H_u^v$.
+
+\subsection{Strong pairs and virtual orbitals}
+\label{sec:strong}
+
+The preliminary ED has all candidates $\lmoj$ of the central LMO, the active orbitals if
+they are a candidate, and the virtual orbitals of \cref{eq:pao} for the combined atom
+lists, with integrals fitted by the auxiliary functions on the same atoms.  The
+amplitudes are first estimated with the diagonal elements of the core Fock matrix,
+\begin{equation}
+ \tilde t_{\lmo\lmoj}^{\tilde a\tilde b}
+ =v_{\lmo\lmoj}^{\tilde a\tilde b}\,
+  \Rs(f_\lmo^\lmo+f_\lmoj^\lmoj-\eps_{\tilde a}-\eps_{\tilde b}),
+ \label{eq:semilocal}
+\end{equation}
+and analogously with one active index.  This decouples the pairs.  The estimate of the
+energy of $\lmo$ is
+\begin{align}
+ e_\lmo&=\sum_\lmoj\Bigl(e_{\lmo\lmoj}
+  +\tfrac12\sum_{uv}\eta_{uv}\,g^{\lmo\lmoj}_{uv}\Bigr)
+  +\sum_{uv}\gamma_{uv}\,g^\lmo_{uv},
+ \label{eq:estimate}\\
+ e_{\lmo\lmoj}&=\sum_{\tilde a\tilde b}
+  \tilde x_{\lmo\lmoj}^{\tilde a\tilde b}\,\tilde s_{\lmo\lmoj}^{\tilde a\tilde b},
+ \qquad
+ g^\lmo_{uv}=\sum_{\tilde a\tilde b}
+  \tilde x_{\lmo u}^{\tilde a\tilde b}\,\tilde s_{\lmo v}^{\tilde a\tilde b},
+ \\
+ g^{\lmo\lmoj}_{uv}&=\sum_{\tilde a}\bigl(
+  \tilde x_{\lmo\lmoj}^{u\tilde a}\,\tilde s_{\lmo\lmoj}^{v\tilde a}
+ +\tilde x_{\lmoj\lmo}^{u\tilde a}\,\tilde s_{\lmoj\lmo}^{v\tilde a}\bigr),
+\end{align}
+with $\tilde x=v[1+\Gs]$ and $\tilde s$ from \cref{eq:semilocal,eq:s2}.  Pairs with
+\begin{equation}
+ \max\Bigl(|e_{\lmo\lmoj}|,\ \sum_u|g^{\lmo\lmoj}_{uu}|\Bigr)\ge\eps_w
+\end{equation}
+are strong and stay in the ED, as does the pair of $\lmo$ with itself.  The active orbitals stay if
+$\sum_\lmoj\sum_u|g^{\lmo\lmoj}_{uu}|+2\sum_u|g^\lmo_{uu}|\ge\eps_w$.
+
+The virtual orbitals of the final ED are the natural orbitals of \cref{eq:dvirt},
+evaluated with the estimated amplitudes of the strong pairs, that have an
+occupation number of at least $\eps_v^\mathrm{ED}$.  The atoms that fit the integrals are
+those of the preliminary ED.  What the domain leaves out is
+replaced by its estimate,
+\begin{equation}
+ \delta E^\mathrm{corr}_\lmo=
+ e_\lmo(\text{preliminary ED})-e_\lmo(\ED)
+ +\sum_{\lmoj\notin\text{candidates}}\delta E_{\lmo\lmoj}(\PD).
+ \label{eq:corr}
+\end{equation}
+The last sum is the counterpart of the distant pairs in Eq.~(6) of
+Ref.~\onlinecite{Szabo2023}.  A LIS takes its LNOs from the ED, so the thresholds in use are
+$\min(\eps_w,\eps_o)$ and $\min(\eps_v^\mathrm{ED},\eps_v)$.
+
+\subsection{Energy and densities of the ED}
+
+The core and virtual orbitals of the ED are semicanonicalized separately, which gives
+$\tilde i$ and $\tilde a$ and the coefficients
+$U_{\tilde i\lmo}=\braket{\tilde i|\lmo}$.  In this basis the denominators are
+diagonal, and the amplitudes are those of \cref{eq:t2} without further approximation.
+Projecting one core index on $\lmo$, for example
+$t_{\lmo\tilde j}^{\tilde a\tilde b}
+=\sum_{\tilde i}U_{\tilde i\lmo}t_{\tilde i\tilde j}^{\tilde a\tilde b\first}$,
+the energy of the central LMO is
+\begin{align}
+ \delta E^{(2)}_\lmo(\ED)
+ ={}&\sum_{\tilde j\tilde a\tilde b}
+   x_{\lmo\tilde j}^{\tilde a\tilde b}\,s_{\lmo\tilde j}^{\tilde a\tilde b}
+ +\sum_{uv}\gamma_{uv}\,G^\lmo_{uv}
+ +\tfrac12\sum_{uv}\eta_{uv}\,G'^\lmo_{uv},
+ \label{eq:eed}\\
+ G^\lmo_{uv}={}&\sum_{\tilde a\tilde b}
+   x_{\lmo u}^{\tilde a\tilde b}\,s_{\lmo v}^{\tilde a\tilde b},
+ \qquad
+ G'^\lmo_{uv}=\sum_{\tilde j\tilde a}\bigl(
+   x_{\lmo\tilde j}^{u\tilde a}\,s_{\lmo\tilde j}^{v\tilde a}
+  +x_{\tilde j\lmo}^{u\tilde a}\,s_{\tilde j\lmo}^{v\tilde a}\bigr).
+\end{align}
+The same quantities give the contribution to the sum in \cref{eq:hbar1},
+\begin{equation}
+ \tfrac12\comm_u^v[X,\proj_\lmo T^\first]\leftarrow
+ \tfrac12G^\lmo_{vu}-\tfrac14G'^\lmo_{uv}.
+\end{equation}
+The densities of \cref{eq:docc,eq:dvirt} are evaluated with the projected amplitudes,
+and $D^\actv_{\lmo\lmoj}$ is assembled from the rows
+$2\sum_{u\tilde a\tilde b}t_{\lmo u}^{\tilde a\tilde b}t_{\lmoj u}^{\tilde a\tilde b}$
+that each ED provides for its own LMO, and symmetrized.  The amplitudes with two or more
+active indices are added from the calculation on the whole molecule.  The total is
+\begin{equation}
+ E^{(2)}\approx E^{(2)}_\mathrm{small}
+ +\sum_\lmo\bigl[\delta E^{(2)}_\lmo(\ED)+\delta E^\mathrm{corr}_\lmo\bigr].
+\end{equation}
+If every ED has all orbitals, $\delta E^\mathrm{corr}_\lmo=0$ and this is
+\cref{eq:e2large}.
+
+\section{Density-fitted integrals}
+\label{sec:integrals}
+
+\subsection{Screened AO pairs}
+\label{sec:screening}
+
+With $\eps_\mathrm{AO}$ set, only significant pairs of basis functions are stored.  A pair
+of shells $(M,N)$ is kept if
+\begin{equation}
+ \max_{\mu\in M,\,\nu\in N}\sqrt{(\mu\nu|\mu\nu)}
+ =\max_{\mu\in M,\,\nu\in N}\Bigl(\sum_XB_{\mu\nu,X}^2\Bigr)^{1/2}
+ \ge\eps_\mathrm{AO}.
+ \label{eq:screen}
+\end{equation}
+Before any integral is computed, pairs are dropped if
+\begin{equation}
+ \exp\Bigl(-\frac{\alpha_M\alpha_N}{\alpha_M+\alpha_N}R_{MN}^2\Bigr)
+ <10^{-3}\min(\eps_\mathrm{AO},1),
+\end{equation}
+with the smallest exponents $\alpha$ of the two shells and the distance $R_{MN}$ of their
+centers.  The factor $10^{-3}$ is a safety margin.  The integrals are stored for
+$\mu\ge\nu$ either as $B_{\mu\nu,X}$ or as $(\mu\nu|X)$, and converted in place with
+$\mathbf L$.  All contractions restrict their AO sums to the stored pairs,
+\begin{align}
+ J_{\mu\nu}&=\sum_XB_{\mu\nu,X}\sum_{\rho\sigma}B_{\rho\sigma,X}D_{\sigma\rho},
+ \\
+ K_{\mu\nu}&=\sum_{Xi}Y_{\mu i,X}Y_{\nu i,X},
+ \qquad
+ Y_{\mu i,X}=\sum_\nu B_{\mu\nu,X}C_{\nu i},
+ \\
+ B_{pq,X}&=\sum_\mu C_{\mu p}Y_{\mu q,X}.
+\end{align}
+This applies to SCF, CASSCF, and DSRG.  The dropped pairs contribute coherently to the
+Coulomb energy, so the SCF energy needs a tighter $\eps_\mathrm{AO}$ than the correlation
+energy does.  The recommended value is $10^{-6}$.
+
+\subsection{Local fitting}
+
+For a set $\mathcal D$ of auxiliary functions, the integrals of the EDs and, with
+$\eps_\mathrm{fit}>0$, of the LISs are
+\begin{equation}
+ (pq|rs)\approx\sum_{XY\in\mathcal D}(pq|X)\,
+ \bigl[(\mathbf V_{\mathcal D})^{-1}\bigr]_{XY}\,(Y|rs)
+ =\sum_{X\in\mathcal D}B^{\mathcal D}_{pq,X}B^{\mathcal D}_{rs,X},
+ \label{eq:localfit}
+\end{equation}
+where $\mathbf V_{\mathcal D}$ is the block of $\mathbf V$ in $\mathcal D$, and
+$\mathbf B^{\mathcal D}$ uses its Cholesky factor.  The error is quadratic in the error of
+the fitted products.
+
+\subsection{Active Fock matrix in CASSCF}
+
+The orbital optimizer of CASSCF needs $B_{pt,X}$ with $t$ active for the integrals
+$(pt|uv)$.  It now also uses them for the exchange part of the active Fock matrix,
+\begin{equation}
+ f^\mathrm{act}_{pq}=\sum_{\mu\nu}C_{\mu p}J_{\mu\nu}[\mathbf D^\mathrm{act}]C_{\nu q}
+ -\tfrac12\sum_{Xtu}B_{pt,X}\,\gamma_{tu}\,B_{qu,X},
+ \qquad
+ D^\mathrm{act}_{\mu\nu}=\sum_{tu}C_{\mu t}\gamma_{tu}C_{\nu u},
+\end{equation}
+which saves a pass over the AO integrals and is exact.
+
+\section{Reference relaxation}
+
+Relaxation repeats \cref{sec:canonical,sec:ansatz,sec:ed} with new density matrices.  The
+LMOs, the LNOs, the EDs, and $\delta E^\mathrm{corr}_\lmo$ are determined with the unrelaxed
+reference and then kept, so that the energy changes smoothly from one iteration to the next.
+The semicanonical orbitals, the amplitudes, and the integrals in these spaces are computed
+again.  Keeping the spaces is an approximation only in the sense that they are not optimal for
+the relaxed reference.
+
+\section{Summary of approximations}
+\label{sec:summary}
+
+\subsection{Steps that are exact}
+
+The following change the algorithm but not the result:
+\begin{itemize}
+ \item the split of the energy and of $\bar H$ over LMOs, \cref{eq:split};
+ \item cancelling the second-order energies of the LISs, \cref{eq:lno};
+ \item rotating LMOs with equal charges;
+ \item skipping the blocks of $Y$ that no projected amplitudes meet, \cref{sec:lis};
+ \item writing the ladder energy as \cref{eq:elad}, before the singular values are truncated;
+ \item semicanonical orbitals in the EDs and LISs;
+ \item the active Fock matrix of CASSCF from the integrals $B_{pt,X}$.
+\end{itemize}
+
+\subsection{Approximations and observed errors}
+
+\Cref{tab:errors} lists all approximations beyond canonical DSRG-MRPT3 with density
+fitting.  The errors are the largest found so far in single calculations on alkenes,
+polyenes, norbornene, uracil, and a C$_{15}$H$_{20}$ cage, mostly with the cc-pVDZ basis.
+They illustrate the magnitude for molecules of this size and are not bounds.
+
+\begin{table}
+\caption{Approximations of LNO-DSRG-MRPT3 at the default thresholds, or at the value in
+parentheses if the default is off.}
+\label{tab:errors}
+\begin{ruledtabular}
+\begin{tabular}{p{0.36\textwidth}p{0.17\textwidth}p{0.39\textwidth}}
+Approximation & Threshold & Largest observed error \\
+\hline
+Core and virtual LNOs, \cref{sec:lnos}
+ & $\eps_o$, $\eps_v$
+ & Total energy: 1.5~m$\Eh$ (cc-pVDZ), 2.2~m$\Eh$ (cc-pVTZ), or 0.6~m$\Eh$ with
+   $\eps_v=10^{-6}$.  Triplet--singlet gap: 0.07~kcal/mol, or 0.01~kcal/mol with
+   $\eps_v=10^{-6}$. \\
+Natural auxiliary functions, \cref{eq:naf}
+ & $\eps_\mathrm{NAF}$
+ & 0.009~m$\Eh$ \\
+Truncated ladder, \cref{eq:svd}
+ & $\eps_L$
+ & 0.04~$\mu\Eh$ \\
+Local fitting in the LIS, \cref{sec:lisfit}
+ & $\eps_\mathrm{fit}$ (0.1)
+ & 0.03~m$\Eh$ \\
+Extended domains, \cref{sec:ed}: distant pairs, virtual orbitals, local fitting, and the
+estimate that replaces them
+ & $\eps_w$, $\eps_v^\mathrm{ED}$
+ & 0.03~m$\Eh$ for C$_{14}$H$_{28}$ and 0.065~m$\Eh$ for C$_{24}$H$_{48}$, including the
+   change of the LNOs.  Triplet--singlet gap of C$_{10}$H$_{20}$: 0.04~$\mu\Eh$. \\
+Screened AO pairs, \cref{eq:screen}
+ & $\eps_\mathrm{AO}$ ($10^{-6}$)
+ & 0.009~m$\Eh$ in the SCF energy \\
+Fixed LMOs, LNOs, and EDs during relaxation
+ & ---
+ & not measured separately \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+The truncated spaces have a few fixed parameters as well: the radii of 3 and 4~\AA, the
+margin of 0.1 on $\eps_w$, the population of 0.02, and the singular values of $10^{-3}$ in
+\cref{sec:candidates}, and the margin of $10^{-3}$ in \cref{sec:screening}.
+
+With $\eps_o=\eps_v=\eps_\mathrm{NAF}=\eps_\mathrm{fit}=\eps_L=0$ and without screening,
+the implementation reproduces canonical DSRG-MRPT3, with and without relaxation.  The number
+of orbitals in the EDs and LISs can change with the geometry, so potential energy surfaces
+have small discontinuities at any nonzero threshold.
+
+\subsection{Differences from LNO-CCSD(T)}
+\label{sec:differences}
+
+The main differences from the method of Refs.~\onlinecite{Szabo2023} and
+\onlinecite{Nagy2018}, apart from the wave function method in the LIS, are:
+\begin{itemize}
+ \item All active orbitals belong to every LIS, and the amplitudes without core indices form
+  an additional contribution $\actv$ with a LIS of its own.  The LNO-CCSD(T)
+  method for high-spin states instead treats singly occupied LMOs as central LMOs.
+ \item The LNO densities have no exchange terms, and the virtual density sums over all core
+  orbitals of the ED instead of the retained core LNOs only.
+ \item $\eps_o/\eps_v$ is 1 by default instead of 10.  The default aims at energy
+  differences, and $\eps_v=10^{-6}$ is recommended for total energies.
+ \item Pair energies use the dipole--dipole term only, instead of a multipole expansion to
+  fourth order.  They only preselect candidates.  The strong pairs, and most of the energy of
+  the others, come from \cref{eq:semilocal} with the density-fitted integrals.
+ \item Atom lists are based on distances and populations, not on Boughton--Pulay lists.
+ \item The virtual space of the ED is compressed to natural orbitals before its energy is
+  computed, and \cref{eq:corr} corrects for this.
+ \item The regularizers of \cref{eq:regularizers} do not factorize into orbital
+  contributions, and no Laplace transform or Cholesky decomposition of them is used.
+  Instead, the amplitudes of all $\tilde i$ are computed and projected on $\lmo$.  This costs a
+  factor of the number of core orbitals in the ED.
+ \item The core orbitals are intrinsic bond orbitals instead of Boys orbitals.
+\end{itemize}
+
+\section{Algorithm}
+
+\begin{enumerate}
+ \item Solve SCF and CASSCF, with screened integrals if $\eps_\mathrm{AO}$ is set.
+ \item Build the generalized Fock matrix and semicanonical orbitals, and localize the core
+  orbitals.
+ \item If \code{local_pt2} allows it, find the candidate pairs, and decide between the EDs and
+  the full orbital space.
+ \item Compute $E^{(2)}$, its part of $\bar H$, and the densities of all LMOs, in parallel over
+  the EDs if they are used.
+ \item Diagonalize the densities to obtain the LNOs of every LIS.
+ \item For each LIS, in parallel: transform the integrals, compress them to NAFs, solve the
+  DSRG-MRPT3 equations, and evaluate $\delta E^{(3)}_\lmo(\LIS)$ and its part of $\bar H$.
+ \item Sum the contributions.  To relax the reference, diagonalize $\bar H$ in the active space
+  and repeat from step 2 with the same LMOs, EDs, and LNOs.
+\end{enumerate}
+Steps 4 and 6 have a cost per LMO that becomes independent of the size of the molecule once the
+domains are saturated.  The dipole estimates, the transformations of the Fock and overlap
+matrices, and the SCF and CASSCF exchange matrices keep a higher scaling with a small prefactor.
+Without EDs, step 4 scales as the fifth power of the size of the molecule.
+
+\appendix
+
+\section{Commutator kernels that are projected}
+\label{app:kernels}
+
+These are the 134 terms of the kernels \code{H_T_C0}, \code{H_T_C1_aa}, and \code{H_T_C2_aaaa}
+in \code{forte2/dsrg/dsrg_common.py}, which contract an operator $H$ with matrix elements
+$f$ and $v$ with the amplitudes $t$ of $T$.  The equations were typeset from the source code by
+a script and checked numerically against it.  All repeated indices are summed over, and
+$s_{\cp i\cp j}^{\cp a\cp b}$ is defined in \cref{eq:s2}.  LNO-DSRG-MRPT3 evaluates them with the
+projected amplitudes $\proj_\lmo t$ and $\proj_\lmo s$.
+
+The scalar part, which gives the energy, is
+{\small
+\begin{align}
+  \comm_0[H,T] ={}& 2f_{i}^{u}\,t_{i}^{u} + 2f_{i}^{a}\,t_{i}^{a} + f_{v}^{a}\,t_{u}^{a}\,\gamma_{uv} - f_{i}^{u}\,t_{i}^{v}\,\gamma_{uv} \nonumber\\
+  & + f_{x}^{a}\,t_{vu}^{ya}\,\lambda_{uv}^{xy} - f_{i}^{v}\,t_{iu}^{yx}\,\lambda_{uv}^{xy} + v_{yx}^{va}\,t_{u}^{a}\,\lambda_{uv}^{xy} - v_{iy}^{uv}\,t_{i}^{x}\,\lambda_{uv}^{xy} \nonumber\\
+  & + \tfrac{1}{4}v_{xu}^{ab}\,s_{yv}^{ab}\,\gamma_{uv}\,\gamma_{xy} + \tfrac{1}{4}v_{ij}^{vy}\,s_{ij}^{ux}\,\eta_{uv}\,\eta_{xy} + \tfrac{1}{2}v_{ix}^{va}\,s_{iy}^{ua}\,\eta_{uv}\,\gamma_{xy} + \tfrac{1}{2}v_{ix}^{av}\,s_{iy}^{au}\,\eta_{uv}\,\gamma_{xy} \nonumber\\
+  & + \tfrac{1}{4}v_{xw}^{va}\,s_{yz}^{ua}\,\gamma_{wz}\,\eta_{uv}\,\gamma_{xy} + \tfrac{1}{4}v_{ix}^{vz}\,s_{iy}^{uw}\,\eta_{wz}\,\eta_{uv}\,\gamma_{xy} + \tfrac{1}{2}v_{ij}^{uv}\,t_{ij}^{xy}\,\lambda_{uv}^{xy} + \tfrac{1}{2}v_{iw}^{uv}\,t_{iz}^{xy}\,\gamma_{wz}\,\lambda_{uv}^{xy} \nonumber\\
+  & + \tfrac{1}{2}v_{xy}^{ab}\,t_{uv}^{ab}\,\lambda_{uv}^{xy} + \tfrac{1}{2}v_{yx}^{za}\,t_{vu}^{wa}\,\eta_{wz}\,\lambda_{uv}^{xy} + v_{ix}^{au}\,s_{iv}^{ay}\,\lambda_{uv}^{xy} - v_{ix}^{ua}\,t_{iv}^{ay}\,\lambda_{uv}^{xy} \nonumber\\
+  & - v_{ix}^{va}\,t_{iu}^{ya}\,\lambda_{uv}^{xy} + \tfrac{1}{2}v_{xw}^{ua}\,s_{vz}^{ya}\,\gamma_{wz}\,\lambda_{uv}^{xy} - \tfrac{1}{2}v_{wx}^{ua}\,t_{vz}^{ya}\,\gamma_{wz}\,\lambda_{uv}^{xy} - \tfrac{1}{2}v_{wx}^{va}\,t_{zu}^{ya}\,\gamma_{wz}\,\lambda_{uv}^{xy} \nonumber\\
+  & + \tfrac{1}{2}v_{ix}^{wu}\,s_{iv}^{zy}\,\eta_{wz}\,\lambda_{uv}^{xy} - \tfrac{1}{2}v_{ix}^{uw}\,t_{iv}^{zy}\,\eta_{wz}\,\lambda_{uv}^{xy} - \tfrac{1}{2}v_{ix}^{vw}\,t_{iu}^{yz}\,\eta_{wz}\,\lambda_{uv}^{xy} + v_{ij}^{ab}\,s_{ij}^{ab} \nonumber\\
+  & + v_{iu}^{ab}\,s_{iv}^{ab}\,\gamma_{uv} + v_{ij}^{va}\,s_{ij}^{ua}\,\eta_{uv} + v_{yx}^{wa}\,t_{vu}^{za}\,\lambda_{xyz}^{uwv} - v_{iz}^{uv}\,t_{iw}^{xy}\,\lambda_{xyz}^{uwv}
+ \label{eq:c0}
+\end{align}
+}
+The active one-body part is
+{\small
+\begin{align}
+  \comm_{u}^{v}[H,T] ={}& - f_{i}^{u}\,t_{i}^{v} + 2f_{i}^{w}\,t_{iu}^{wv} - f_{i}^{w}\,t_{iu}^{vw} - f_{i}^{w}\,t_{iu}^{xv}\,\gamma_{xw} \nonumber\\
+  & + \tfrac{1}{2}f_{i}^{w}\,t_{iu}^{vx}\,\gamma_{xw} - f_{i}^{a}\,t_{iu}^{va} + 2f_{i}^{a}\,t_{iu}^{av} + f_{v}^{a}\,t_{u}^{a} \nonumber\\
+  & + f_{w}^{a}\,t_{ux}^{va}\,\gamma_{wx} - \tfrac{1}{2}f_{w}^{a}\,t_{xu}^{va}\,\gamma_{wx} - \tfrac{1}{2}v_{ij}^{uw}\,s_{ij}^{vx}\,\eta_{xw} + v_{iv}^{wx}\,s_{iu}^{wx} \nonumber\\
+  & - \tfrac{1}{2}v_{iw}^{xu}\,s_{iw}^{yv}\,\eta_{yx} - \tfrac{1}{2}v_{iw}^{ux}\,s_{iw}^{vy}\,\eta_{yx} + \tfrac{1}{4}v_{iw}^{xu}\,s_{iy}^{zv}\,\eta_{wy}\,\eta_{zx} + \tfrac{1}{4}v_{iw}^{ux}\,s_{iy}^{vz}\,\eta_{zx}\,\eta_{wy} \nonumber\\
+  & - \tfrac{1}{2}v_{iv}^{wx}\,s_{iu}^{wy}\,\gamma_{yx} - \tfrac{1}{2}v_{iv}^{wx}\,s_{iu}^{yx}\,\gamma_{yw} + \tfrac{1}{4}v_{iv}^{wx}\,s_{iu}^{yz}\,\gamma_{yw}\,\gamma_{zx} - \tfrac{1}{2}v_{iw}^{ux}\,s_{iy}^{vz}\,\lambda_{wz}^{xy} \nonumber\\
+  & - \tfrac{1}{2}v_{iw}^{xy}\,s_{iu}^{zv}\,\lambda_{zw}^{xy} + 2v_{iv}^{wu}\,t_{i}^{w} - v_{iv}^{uw}\,t_{i}^{w} - v_{iv}^{wu}\,t_{i}^{x}\,\gamma_{xw} \nonumber\\
+  & + \tfrac{1}{2}v_{iv}^{uw}\,t_{i}^{x}\,\gamma_{xw} + \tfrac{1}{2}v_{iv}^{wx}\,t_{iu}^{yz}\,\lambda_{zy}^{xw} + \tfrac{1}{2}v_{iw}^{xu}\,t_{iy}^{vz}\,\lambda_{wz}^{xy} + \tfrac{1}{2}v_{iw}^{xu}\,t_{iy}^{zv}\,\lambda_{wz}^{yx} \nonumber\\
+  & - v_{iv}^{wu}\,t_{ix}^{yz}\,\lambda_{yz}^{wx} + \tfrac{1}{2}v_{iv}^{uw}\,t_{ix}^{yz}\,\lambda_{yz}^{wx} + v_{iv}^{wa}\,s_{iu}^{wa} - v_{iw}^{ua}\,s_{iw}^{va} \nonumber\\
+  & + \tfrac{1}{2}v_{iw}^{ua}\,s_{ix}^{va}\,\eta_{wx} - \tfrac{1}{2}v_{iv}^{wa}\,s_{iu}^{xa}\,\gamma_{xw} - v_{iv}^{ua}\,t_{i}^{a} + v_{iv}^{aw}\,s_{iu}^{aw} \nonumber\\
+  & - v_{iw}^{au}\,s_{iw}^{av} + \tfrac{1}{2}v_{iw}^{au}\,s_{ix}^{av}\,\eta_{wx} - \tfrac{1}{2}v_{iv}^{aw}\,s_{iu}^{ax}\,\gamma_{xw} + 2v_{iv}^{au}\,t_{i}^{a} \nonumber\\
+  & - v_{wx}^{ua}\,s_{wx}^{va} + \tfrac{1}{2}v_{wx}^{ua}\,s_{yx}^{va}\,\eta_{wy} + \tfrac{1}{2}v_{wx}^{ua}\,s_{wy}^{va}\,\eta_{xy} - \tfrac{1}{4}v_{wx}^{ua}\,s_{yz}^{va}\,\eta_{wy}\,\eta_{xz} \nonumber\\
+  & + \tfrac{1}{2}v_{vw}^{xa}\,s_{uy}^{xa}\,\gamma_{wy} + \tfrac{1}{2}v_{wv}^{xa}\,s_{yu}^{xa}\,\gamma_{wy} - \tfrac{1}{4}v_{vw}^{xa}\,s_{uy}^{za}\,\gamma_{zx}\,\gamma_{wy} - \tfrac{1}{4}v_{wv}^{xa}\,s_{yu}^{za}\,\gamma_{zx}\,\gamma_{wy} \nonumber\\
+  & + \tfrac{1}{2}v_{wv}^{xa}\,s_{yu}^{za}\,\lambda_{wz}^{xy} + \tfrac{1}{2}v_{wx}^{ya}\,s_{uz}^{va}\,\lambda_{xw}^{zy} + v_{vw}^{ua}\,t_{x}^{a}\,\gamma_{wx} - \tfrac{1}{2}v_{wv}^{ua}\,t_{x}^{a}\,\gamma_{wx} \nonumber\\
+  & - \tfrac{1}{2}v_{vw}^{xa}\,t_{yu}^{za}\,\lambda_{wz}^{xy} - \tfrac{1}{2}v_{vw}^{xa}\,t_{uy}^{za}\,\lambda_{wz}^{yx} - \tfrac{1}{2}v_{wx}^{ua}\,t_{yz}^{va}\,\lambda_{wx}^{yz} + v_{vw}^{ua}\,t_{xy}^{za}\,\lambda_{wz}^{yx} \nonumber\\
+  & - \tfrac{1}{2}v_{wv}^{ua}\,t_{xy}^{za}\,\lambda_{wz}^{yx} + \tfrac{1}{2}v_{vw}^{ab}\,s_{ux}^{ab}\,\gamma_{wx} - v_{ij}^{ua}\,s_{ij}^{va} + v_{iv}^{ab}\,s_{iu}^{ab}
+ \label{eq:c1}
+\end{align}
+}
+The active two-body part is
+{\small
+\begin{align}
+  \comm_{uv}^{xy}[H,T] ={}& - f_{i}^{u}\,t_{iv}^{xy} - f_{i}^{v}\,t_{iu}^{yx} + f_{x}^{a}\,t_{vu}^{ya} + f_{y}^{a}\,t_{uv}^{xa} \nonumber\\
+  & + v_{ij}^{uv}\,t_{ij}^{xy} + v_{ix}^{wu}\,s_{iv}^{wy} + v_{iy}^{wv}\,s_{iu}^{wx} - \tfrac{1}{2}v_{ix}^{wu}\,s_{iv}^{zy}\,\gamma_{zw} \nonumber\\
+  & - \tfrac{1}{2}v_{iy}^{wv}\,s_{iu}^{zx}\,\gamma_{zw} - v_{iy}^{uv}\,t_{i}^{x} - v_{ix}^{vu}\,t_{i}^{y} + v_{iw}^{vu}\,t_{iw}^{yx} \nonumber\\
+  & + v_{iw}^{uv}\,t_{iw}^{xy} - v_{ix}^{uw}\,t_{iv}^{wy} - v_{iy}^{vw}\,t_{iu}^{wx} - v_{ix}^{vw}\,t_{iu}^{yw} \nonumber\\
+  & - v_{iy}^{uw}\,t_{iv}^{xw} - \tfrac{1}{2}v_{iw}^{vu}\,t_{iz}^{yx}\,\eta_{wz} - \tfrac{1}{2}v_{iw}^{uv}\,t_{iz}^{xy}\,\eta_{wz} + \tfrac{1}{2}v_{ix}^{uw}\,t_{iv}^{zy}\,\gamma_{zw} \nonumber\\
+  & + \tfrac{1}{2}v_{iy}^{vw}\,t_{iu}^{zx}\,\gamma_{zw} + \tfrac{1}{2}v_{ix}^{vw}\,t_{iu}^{yz}\,\gamma_{zw} + \tfrac{1}{2}v_{iy}^{uw}\,t_{iv}^{xz}\,\gamma_{zw} - v_{ix}^{va}\,t_{iu}^{ya} \nonumber\\
+  & - v_{iy}^{ua}\,t_{iv}^{xa} - v_{ix}^{ua}\,t_{iv}^{ay} - v_{iy}^{va}\,t_{iu}^{ax} + v_{ix}^{au}\,s_{iv}^{ay} \nonumber\\
+  & + v_{iy}^{av}\,s_{iu}^{ax} + \tfrac{1}{2}v_{xw}^{ua}\,s_{vz}^{ya}\,\gamma_{wz} + \tfrac{1}{2}v_{yw}^{va}\,s_{uz}^{xa}\,\gamma_{wz} + v_{yx}^{va}\,t_{u}^{a} \nonumber\\
+  & + v_{xy}^{ua}\,t_{v}^{a} + v_{xy}^{wa}\,t_{uv}^{wa} + v_{yx}^{wa}\,t_{vu}^{wa} - \tfrac{1}{2}v_{xy}^{wa}\,t_{uv}^{za}\,\gamma_{zw} \nonumber\\
+  & - \tfrac{1}{2}v_{yx}^{wa}\,t_{vu}^{za}\,\gamma_{zw} - \tfrac{1}{2}v_{wx}^{ua}\,t_{vz}^{ya}\,\gamma_{wz} - \tfrac{1}{2}v_{wy}^{va}\,t_{uz}^{xa}\,\gamma_{wz} - \tfrac{1}{2}v_{wx}^{va}\,t_{zu}^{ya}\,\gamma_{wz} \nonumber\\
+  & - \tfrac{1}{2}v_{wy}^{ua}\,t_{zv}^{xa}\,\gamma_{wz} + v_{xy}^{ab}\,t_{uv}^{ab}
+ \label{eq:c2}
+\end{align}
+}
+
+The kernels that build the hole--particle blocks of $O$ and $Y$ in \cref{eq:o,eq:y} have another
+940 terms.  They are those of canonical DSRG-MRPT3 and do not change in the LNO variant, except
+for the blocks that are skipped (\cref{sec:lis}) and the ladder (\cref{sec:ladder}).  They are
+listed term by term in the same file, in the functions \code{H1_T1_C1}, \code{H1_T2_C1},
+\code{H2_T1_C1}, \code{H2_T2_C1}, \code{H1_T2_C2}, \code{H2_T1_C2}, and \code{H2_T2_C2} for an
+off-diagonal $H$ (446 terms), their \code{_non_od} counterparts for the other blocks (471 terms),
+and the \code{_non_od_large} functions for integrals with three or more virtual indices
+(23 terms).
+
+\begin{thebibliography}{99}
+
+\bibitem{Nagy2018}
+P.~R. Nagy, G.~Samu, and M.~K\'allay, J. Chem. Theory Comput. \textbf{14}, 4193 (2018).
+\bibitem{Szabo2023}
+P.~B. Szab\'o, J.~Cs\'oka, M.~K\'allay, and P.~R. Nagy, J. Chem. Theory Comput. \textbf{19},
+8166 (2023); arXiv:2311.10048.
+\bibitem{Nagy2024}
+P.~R. Nagy, Chem. Sci. \textbf{15}, 14556 (2024).
+\bibitem{Li2018}
+C.~Li and F.~A. Evangelista, J. Chem. Phys. \textbf{148}, 124106 (2018).
+\bibitem{Huang2023}
+R.~Huang, C.~Li, and F.~A. Evangelista, PRX Quantum \textbf{4}, 020313 (2023).
+\bibitem{Li2015}
+C.~Li and F.~A. Evangelista, J. Chem. Theory Comput. \textbf{11}, 2097 (2015).
+\bibitem{Li2017}
+C.~Li and F.~A. Evangelista, J. Chem. Phys. \textbf{146}, 124132 (2017).
+\bibitem{Knizia2013}
+G.~Knizia, J. Chem. Theory Comput. \textbf{9}, 4834 (2013).
+\bibitem{Kallay2014}
+M.~K\'allay, J. Chem. Phys. \textbf{141}, 244113 (2014).
+\bibitem{Nagy2016}
+P.~R. Nagy, G.~Samu, and M.~K\'allay, J. Chem. Theory Comput. \textbf{12}, 4897 (2016).
+
+\end{thebibliography}
+
+\end{document}
