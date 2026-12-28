@@ -30,6 +30,8 @@ class OrbOptimizer:
         self.nrot = self.nrr.sum()
         self.e_nuc = e_nuc
         self.compute_active_hessian = compute_active_hessian
+        # The B tensor of all and active orbitals. If it is None, the active Fock matrix
+        # is built from the AO integrals.
         self.B_ga = None
 
         # the skew-hermitian rotation matrix, C_current = C_0 @ exp(R)
@@ -38,7 +40,7 @@ class OrbOptimizer:
         self.U = np.eye(self.C.shape[1], dtype=float)
 
     def get_eri_gaaa(self):
-        # kept for the exchange part of the active Fock matrix
+        # also gives the exchange part of the active Fock matrix
         self.B_ga = self.fock_builder.B_tensor_gen_block(self.Cgen, self.Cact)
         self.eri_gaaa = np.einsum(
             "Qpv,Qtw->ptvw", self.B_ga, self.B_ga[:, self.actv], optimize=True
@@ -285,11 +287,6 @@ class RelOrbOptimizer(OrbOptimizer):
         self.g1 = g1
         # '2RDM' defined as in [eq (6)]
         self.g2 = g2.swapaxes(1, 2)
-
-    def _compute_Fact(self):
-        # [eq (13)]
-        Fact_ao = self.fock_builder.build_active_fock(self.Cact, self.g1)
-        self.Fact = self._transform_ao_operator(Fact_ao, self.Cgen)
 
     def compute_orbital_lagrangian(self):
         """Return the Hermitian two-component CASSCF orbital Lagrangian."""

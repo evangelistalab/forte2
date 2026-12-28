@@ -84,8 +84,8 @@ class FockBuilderScreened(FockBuilder):
             self._build()
             if self._is_fitted == fitted:
                 return
-            if not fitted:
-                self._check_local_fit()
+            if not fitted and not self.can_fit_locally:
+                raise NotImplementedError("Local fitting requires df_ortho_rtol=None.")
             # If this is interrupted, some integrals are converted and some are not.
             # Leave none behind, so that the next call computes them again.
             data, self._data = self._data, None
@@ -102,9 +102,10 @@ class FockBuilderScreened(FockBuilder):
         """The number of rows of doubles that fit in a buffer."""
         return max(1, buffer // (8 * row_size))
 
-    def _check_local_fit(self):
-        if self.metric_ortho_rtol is not None:
-            raise NotImplementedError("Local fitting requires df_ortho_rtol=None.")
+    @property
+    def can_fit_locally(self):
+        """Whether `B_tensor_local_fit` works, which needs an invertible metric."""
+        return self.metric_ortho_rtol is None
 
     # Integrals
 
@@ -236,13 +237,6 @@ class FockBuilderScreened(FockBuilder):
         B = sum(self.B_tensor_gen_block(C1.conj(), C2) for C1, C2 in pairs)
         return self._apply_metric_transpose(B)
 
-    build_metric_inverted_density_contraction.__doc__ = (
-        FockBuilder.build_metric_inverted_density_contraction.__doc__
-    )
-    build_metric_inverted_mo_block.__doc__ = (
-        FockBuilder.build_metric_inverted_mo_block.__doc__
-    )
-
     # Coulomb and exchange
 
     def _contract_density(self, D):
@@ -253,14 +247,15 @@ class FockBuilderScreened(FockBuilder):
 
     def build_J(self, D):
         self.prepare()
-        J = []
-        for Di in D:
-            pairs = self._dot(self._data, self._contract_density(Di))
-            Ji = np.zeros((self.nbf, self.nbf), dtype=pairs.dtype)
-            Ji[self._rows, self._cols] = pairs
-            Ji[self._cols, self._rows] = pairs
-            J.append(Ji)
-        return J
+        return [self._contract_auxiliary_ao(self._contract_density(Di)) for Di in D]
+
+    def _contract_auxiliary_ao(self, x):
+        """sum_Q x[Q] B[Q,m,n]"""
+        pairs = self._dot(self._data, x)
+        M = np.zeros((self.nbf, self.nbf), dtype=pairs.dtype)
+        M[self._rows, self._cols] = pairs
+        M[self._cols, self._rows] = pairs
+        return M
 
     @staticmethod
     def _dot(A, v):
@@ -290,10 +285,7 @@ class FockBuilderScreened(FockBuilder):
         self.prepare()
         out = np.empty((X.shape[1], C1.shape[1], C2.shape[1]))
         for k, x in enumerate(X.T):
-            M = np.zeros((self.nbf, self.nbf))
-            M[self._rows, self._cols] = self._data @ x
-            M[self._cols, self._rows] = M[self._rows, self._cols]
-            out[k] = C1.T @ M @ C2
+            out[k] = C1.T @ self._contract_auxiliary_ao(x) @ C2
         return out
 
     def build_K(self, C):
@@ -333,13 +325,13 @@ class FockBuilderScreened(FockBuilder):
 
         # Collecting the rows takes as long as the products, and only runs in parallel
         # this way. Each thread takes functions from all over the molecule.
-        nworkers = 1
-        if data.size * C.shape[1] >= _PARALLEL_SIZE:
-            nworkers = parallel.num_workers(self.nbf)
-        ntasks = 4 * nworkers if nworkers > 1 else 1
-        tasks = [range(i, self.nbf, ntasks) for i in range(ntasks)]
-        for _ in parallel.run_parallel(transform, tasks):
-            pass
+        nworkers = parallel.num_workers(self.nbf)
+        if nworkers == 1 or data.size * C.shape[1] < _PARALLEL_SIZE:
+            transform(range(self.nbf))
+        else:
+            ntasks = 4 * nworkers
+            tasks = [range(i, self.nbf, ntasks) for i in range(ntasks)]
+            list(parallel.run_parallel(transform, tasks))
         return Y
 
     def _transform(self, C1, C2, ranges, out):
@@ -372,9 +364,6 @@ class FockBuilderScreened(FockBuilder):
         B = self.B_tensor_gen_block(C1[:n], C2[:n])
         return self._transform(C1[n:].conj(), C2[n:], [(0, self.naux)], B)
 
-    B_tensor_gen_block.__doc__ = FockBuilder.B_tensor_gen_block.__doc__
-    B_tensor_gen_block_spinor.__doc__ = FockBuilder.B_tensor_gen_block_spinor.__doc__
-
     @staticmethod
     def _b_tensor_pair(gen_block, C1, C2, C3, C4):
         """B13 and B24, in one pass over the integrals if C3 and C4 are the same."""
@@ -392,13 +381,6 @@ class FockBuilderScreened(FockBuilder):
     def two_electron_integrals_gen_block_spinor(self, C1, C2, C3, C4):
         B13, B24 = self._b_tensor_pair(self.B_tensor_gen_block_spinor, C1, C2, C3, C4)
         return np.einsum("Pik,Pjl->ijkl", B13, B24, optimize=True)
-
-    two_electron_integrals_gen_block.__doc__ = (
-        FockBuilder.two_electron_integrals_gen_block.__doc__
-    )
-    two_electron_integrals_gen_block_spinor.__doc__ = (
-        FockBuilder.two_electron_integrals_gen_block_spinor.__doc__
-    )
 
     def B_tensor_local_fit(self, C1, C2, atoms):
         r"""
@@ -421,20 +403,17 @@ class FockBuilderScreened(FockBuilder):
         NDArray
             The B tensor, shape (naux_D, n1, n2).
         """
-        atoms = np.sort(atoms)
         if len(atoms) == 0:
             raise ValueError("Local fitting requires at least one atom.")
         self.prepare(fitted=False)
-        ranges = []
-        for first, last in np.array(self.system.auxiliary_basis.center_first_and_last)[
-            atoms
-        ]:
-            if ranges and ranges[-1][1] == first:
-                ranges[-1][1] = last
-            else:
-                ranges.append([first, last])
+        first_and_last = np.array(self.system.auxiliary_basis.center_first_and_last)
+        functions = np.concatenate(
+            [np.arange(*x) for x in first_and_last[np.sort(atoms)]]
+        )
+        # the ranges of consecutive functions, which are read from memory together
+        breaks = np.flatnonzero(np.diff(functions) > 1) + 1
+        ranges = [(x[0], x[-1] + 1) for x in np.split(functions, breaks)]
 
-        functions = np.concatenate([np.arange(*r) for r in ranges])
         shape = (len(functions), C1.shape[1], C2.shape[1])
         B = np.zeros(shape, dtype=np.result_type(C1, C2))
         self._transform(C1.conj(), C2, ranges, B)

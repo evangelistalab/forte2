@@ -4,8 +4,9 @@ import pytest
 from forte2 import AVAS, CI, CISolver, MCOptimizer, RHF, State, System
 from forte2.base_classes.rebuild import rebind_method_chain, rebuild_method_chain
 from forte2.dsrg import DSRG_FNO, DSRG_MRPT2, DSRG_MRPT3, LNO_DSRG_MRPT3
-from forte2.dsrg import dsrg_lno
-from forte2.dsrg.dsrg_lno import _compress_auxiliary, _lno_densities, _reduce_pairs
+from forte2.dsrg import lno_orbitals
+from forte2.dsrg.lno_cluster import _compress_auxiliary, _reduce_pairs
+from forte2.dsrg.lno_orbitals import _full_space_densities
 from forte2.helpers import parallel
 from forte2.helpers.comparisons import approx, approx_abs, approx_vtight
 from forte2.jkbuilder.jkbuilder import FockBuilderOTF
@@ -230,17 +231,15 @@ def test_compress_auxiliary():
     assert _compress_auxiliary(B, 1e10).shape == (1, n, n)
 
 
-def test_lno_densities():
+def test_full_space_densities():
     """The streamed densities match those of the full amplitude tensors."""
     mc = _ch2o_reference()
     mc.run()
     pt2 = DSRG_MRPT2(flow_param=0.5, frozen_core_orbitals=2)(mc)
     pt2._startup()
-    V = {blk: pt2.ints["V"][blk] for blk in pt2.dsrg_helper.hp_2_small_labels}
-    _, T2, _ = pt2._build_tamps(pt2.ints["F"], V)
     nc, na, nv = pt2.ncore, pt2.nact, pt2.nvirt
     U = np.linalg.qr(np.random.default_rng(0).normal(size=(nc, nc)))[0]
-    D_core, D_virt = _lno_densities(pt2, T2, U)
+    densities = _full_space_densities(pt2, U)
 
     # T2[ijab] with i, j in core + active and a, b in active + virtual
     C, eps = pt2._C_semican, pt2.eps
@@ -255,19 +254,34 @@ def test_lno_densities():
     )
     small = np.abs(d) < 1e-6
     T = V * np.where(small, 0.5 * d, -np.expm1(-0.5 * d**2) / np.where(small, 1, d))
-    T[nc:, nc:, :na, :na] = 0  # internal amplitudes
 
-    T_loc = np.einsum("mi,mjab->ijab", U, T[:nc], optimize=True)
+    # both core indices localized, and only the ccvv, cavv, and ccav amplitudes
+    U_hole = np.eye(nc + na)
+    U_hole[:nc, :nc] = U
+    T = np.einsum("mi,nj,mnab->ijab", U_hole, U_hole, T, optimize=True)[:nc]
+    T[:, :, :na, :na] = 0
+    T[:, nc:, :na] = 0
+    T[:, nc:, :, :na] = 0
+
     # A target's virtual density counts both particle indices, its core density
     # only its partner's.
-    T_v = T_loc[:, :, :, na:]
-    Dv = 2 * np.einsum("ijca,ijcb->iab", T_v, T_v, optimize=True)
-    T_v = T_loc[:, :, na:, :]
-    Dv += 2 * np.einsum("ijac,ijbc->iab", T_v, T_v, optimize=True)
-    T_c = T_loc[:, :nc]
-    Dc = 2 * np.einsum("ijab,ikab->ijk", T_c, T_c, optimize=True)
-    assert D_virt[:nc] == approx_abs(Dv, 1e-10)
-    assert D_core[:nc] == approx_abs(Dc, 1e-10)
+    T_v = T[:, :, :, na:]
+    D_virt = 2 * np.einsum("ijca,ijcb->iab", T_v, T_v, optimize=True)
+    T_v = T[:, :, na:, :]
+    D_virt += 2 * np.einsum("ijac,ijbc->iab", T_v, T_v, optimize=True)
+    T_c = T[:, :nc]
+    D_core = 2 * np.einsum("ijab,ikab->ijk", T_c, T_c, optimize=True)
+    T_a = T[:, nc:]
+    D_active = 2 * np.einsum("iuab,juab->ij", T_a, T_a, optimize=True)
+
+    assert len(densities) == nc
+    for i, density in enumerate(densities):
+        partners = density.partners
+        assert partners[0] == i and sorted(partners) == list(range(nc))
+        assert density.D_virt == approx_abs(D_virt[i], 1e-10)
+        expected = D_core[i][np.ix_(partners, partners)]
+        assert density.D_core == approx_abs(expected, 1e-10)
+        assert density.D_active_row == approx_abs(D_active[i, partners], 1e-10)
 
 
 def _needs_parallel_clusters():
@@ -542,8 +556,8 @@ def test_lno_local_pt2_distant_molecules(monkeypatch):
     # five core orbitals of CH2O, which alone interact with the active ones, and four
     # of each water molecule
     assert lno.ncore == 13
-    assert max(len(domain.partners) for domain in lno._domains) == 5
-    assert sum(domain.with_active for domain in lno._domains) == 5
+    assert max(len(domain.partners) for domain in lno._domains.domains) == 5
+    assert sum(domain.with_active for domain in lno._domains.domains) == 5
 
     full = LNO_DSRG_MRPT3(local_pt2=False, **options)(mc)
     full.run()
@@ -625,8 +639,9 @@ def test_lno_localization_is_unique(monkeypatch):
     mc = _distant_molecules_reference()
     lno = LNO_DSRG_MRPT3(frozen_core_orbitals=4)(mc)
     lno._startup()
-    expected = lno._localize_core()
-    localize = dsrg_lno.pipek_mezey_rotation
+    C_loc = lno._C_loc
+    S = lno.system.ints_overlap()
+    localize = lno_orbitals.pipek_mezey_rotation
     for seed in range(3):
         n = lno.ncore
         R = np.linalg.qr(np.random.default_rng(seed).normal(size=(n, n)))[0]
@@ -635,8 +650,9 @@ def test_lno_localization_is_unique(monkeypatch):
             U, Q, nsweep = localize(R.T @ Q @ R, **options)
             return R @ U, Q, nsweep
 
-        monkeypatch.setattr(dsrg_lno, "pipek_mezey_rotation", start_from_random)
-        overlap = np.abs(expected.T @ lno._localize_core())
+        monkeypatch.setattr(lno_orbitals, "pipek_mezey_rotation", start_from_random)
+        lno._startup()
+        overlap = np.abs(C_loc.T @ S @ lno._C_loc)
         # the same orbitals, up to their order and signs
         assert np.sort(overlap, axis=1)[:, -1] == approx_abs(np.ones(n), 1e-6)
 

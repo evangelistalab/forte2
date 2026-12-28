@@ -160,6 +160,10 @@ Precedence: `FORTE_NUM_THREADS_OVERRIDE` if set, otherwise the smallest of
 cores), the process's CPU affinity mask, `OMP_NUM_THREADS`, `OMP_THREAD_LIMIT`, and
 `SLURM_CPUS_PER_TASK` (whichever are set). The effective count is printed once at `import forte2`
 
+Python code that splits work over threads uses `forte2/helpers/parallel.py::run_parallel`, which takes the same
+thread count and shares it between its workers and BLAS. It needs the optional package `threadpoolctl` and runs one
+item at a time without it.
+
 Forte2 initializes libint once per process through `ensure_libint_initialized()` and never finalizes it.
 Libint engines used in a parallel region must be copies of a prototype built on the calling thread,
 because libint grows shared tables lazily and reads them without synchronization.
@@ -180,7 +184,7 @@ only, `System(df_screening_tol=...)`), and `forte2/jkbuilder/mointegrals.py` (MO
   forte2 never installs; `forte2.dmrg.BLOCK2_AVAILABLE` gates the tests.
 - `determinant` / `sparse` — determinant & bit-string representations, Slater rules, `SparseOperator`/`SparseState`.
 - `mcopt` — MCSCF/CASSCF/GASSCF optimizer, exposed as `forte2.MCOptimizer` (not `MCSCF`).
-- `dsrg` — spin-adapted DSRG-MRPT2 and DSRG-MRPT3, relativistic DSRG-MRPT2, `DSRG_FNO` (frozen natural orbitals that truncate the virtual space for a downstream DSRG method), and `LNO_DSRG_MRPT3` (local natural orbital DSRG-MRPT3: extends `DSRG_MRPT2`, adding the third-order terms of one canonical DSRG-MRPT3 solve per localized core orbital, with only the `H_T_*` kernels projected; `lno_domains.py` computes its DSRG-MRPT2 part in local domains for extended molecules).
+- `dsrg` — spin-adapted DSRG-MRPT2 and DSRG-MRPT3, relativistic DSRG-MRPT2, `DSRG_FNO` (frozen natural orbitals that truncate the virtual space for a downstream DSRG method), and `LNO_DSRG_MRPT3` (local natural orbital DSRG-MRPT3: extends `DSRG_MRPT2`, adding the third-order terms of one canonical DSRG-MRPT3 solve per localized core orbital, with only the `H_T_*` kernels projected. `lno_orbitals.py` localizes the core and chooses the cluster orbitals, `lno_cluster.py` solves one cluster, and `lno_domains.py` computes the DSRG-MRPT2 part in local domains for extended molecules).
 - `x2c` — exact two-component relativistic transform (`sf` scalar, `so` spin-orbit); gated by `System.x2c.x2c_type` (`System.x2c` is always an `X2CParams`; `X2CParams()` means no X2C).
 - `orbitals` — AVAS, ASET embedding, IAO and Löwdin/Mulliken orbital charges (`orbital_charges.py`), `Localizer` (Pipek-Mezey/IBO localization of orbital sets), semicanonicalizer, cube generation, `SpinorUpcaster`.
 - `props`, `gradients`, `optimize` — 1e-properties/populations; DF-based analytic gradients plus

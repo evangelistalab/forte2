@@ -7,7 +7,9 @@ from numpy.typing import NDArray
 
 from forte2 import integrals
 from forte2.data import ANGSTROM_TO_BOHR
+from forte2.helpers import parallel
 
+from .lno_orbitals import _TargetDensities
 from .utils import renormalize_3index
 
 # Atoms this close (in bohr) to the center of an orbital are in its domain.
@@ -48,20 +50,11 @@ class _Domain:
 
 @dataclass
 class _DomainResult:
-    """
-    The contributions of one target.
-
-    The densities are in the basis of the core and virtual orbitals of the domain. They
-    are those of `dsrg_lno._lno_densities`, without the blocks of amplitudes that do not
-    involve two core or virtual indices next to the target. The last one is a row of the
-    core density of the amplitudes with one core and one active index.
-    """
+    """The contributions of one target to the energy and hbar1, and its densities."""
 
     energy: float
     hbar1: NDArray
-    D_core: NDArray
-    D_virt: NDArray
-    D_active_row: NDArray
+    densities: _TargetDensities
 
 
 def _amplitude_factors(d, s):
@@ -82,7 +75,8 @@ class _LocalPT2:
     A domain is found in two steps. Dipole-dipole energies give the candidates. Their
     amplitudes with the diagonal elements of the Fock matrix, which need no iterations or
     sums over other orbitals, give the pairs to keep, the natural virtual orbitals to
-    keep, and the energy of everything else.
+    keep, and the energy of everything else. The domains then stay the same when the
+    reference changes.
 
     Parameters
     ----------
@@ -94,29 +88,83 @@ class _LocalPT2:
         The cumulants of the reference.
     C_loc : NDArray
         The localized core orbitals.
+    pair_cutoff : float
+        Keep pairs with an estimated energy of at least this value.
+    virtual_cutoff : float
+        Keep natural virtual orbitals with an occupation number of at least this value.
+
+    Attributes
+    ----------
+    domains : list[_Domain]
+        The domain of each target.
     """
 
-    def __init__(self, pt2, eps, cumulants, C_loc):
+    def __init__(self, pt2, eps, cumulants, C_loc, pair_cutoff, virtual_cutoff):
         self.system = pt2.system
         self.fock_builder = pt2.system.fock_builder
         self.s = pt2.flow_param
         self.S = self.system.ints_overlap()
         self.C_loc = C_loc
-        self.C_core = pt2._C_semican[:, pt2.core]
+        self.pair_cutoff = pair_cutoff
+        self.virtual_cutoff = virtual_cutoff
+        self.set_reference(pt2, eps, cumulants)
+        self.domains = self._candidates()
+
+    def set_reference(self, pt2, eps, cumulants):
+        """Take the orbitals and densities of a new reference."""
         self.C_actv = pt2._C_semican[:, pt2.actv]
         self.C_virt = pt2._C_semican[:, pt2.virt]
+        self._SC_virt = self.S @ self.C_virt
         self.eps = eps
         self.gamma1, self.eta1 = cumulants["gamma1"], cumulants["eta1"]
-        X = self.C_core.T @ self.S @ C_loc
+        X = pt2._C_semican[:, pt2.core].T @ self.S @ self.C_loc
         self.F_loc = X.T @ (eps["c"][:, None] * X)
+        self._results = None
+
+    def mean_size(self):
+        """The average number of core orbitals in a domain."""
+        return np.mean([len(domain.partners) for domain in self.domains])
+
+    def refine(self, factors):
+        """
+        Reduce the domains to the pairs and virtual orbitals that matter.
+
+        Parameters
+        ----------
+        factors : NDArray
+            The factors of the virtual densities that are added to those of the domains,
+            see `lno_orbitals._virtual_factors`.
+        """
+
+        def solve(i):
+            integrals = self._refine_domain(self.domains[i], factors[i])
+            return self._solve_domain(self.domains[i], *integrals)
+
+        self._results = self._run(solve)
+
+    def results(self):
+        """The `_DomainResult` of every target, with the current reference."""
+        if self._results is None:
+            self._results = self._run(lambda i: self._solve_domain(self.domains[i]))
+        return self._results
+
+    def _run(self, solve):
+        self.fock_builder.prepare(fitted=False)
+        return list(
+            parallel.run_parallel(
+                solve,
+                range(len(self.domains)),
+                cost=lambda i: len(self.domains[i].partners),
+            )
+        )
 
     # Domains
 
-    def candidates(self, cutoff):
+    def _candidates(self):
         """The domains to consider, one per target, without virtual orbitals."""
         nc = self.C_loc.shape[1]
         natoms = self.system.natoms
-        if cutoff == 0:
+        if self.pair_cutoff == 0:
             order = [np.r_[i, np.delete(np.arange(nc), i)] for i in range(nc)]
             return [_Domain(partners, True, np.arange(natoms)) for partners in order]
 
@@ -136,7 +184,7 @@ class _LocalPT2:
                 for C, e in zip(self.C_actv.T, self.eps["a"])
             ]
 
-        threshold = _DIPOLE_MARGIN * cutoff
+        threshold = _DIPOLE_MARGIN * self.pair_cutoff
 
         def interaction(first, second, sites1, sites2):
             """The dipole energy at the shortest distance, and whether it matters."""
@@ -232,15 +280,15 @@ class _LocalPT2:
 
     def _virtual_domain(self, atoms):
         """Semicanonical virtual orbitals spanned by the projected AOs of atoms."""
-        P = self.C_virt.T @ self.S
-        P /= np.maximum(np.linalg.norm(P, axis=0), 1e-300)
         aos = np.concatenate([np.arange(i, j) for i, j in self._ao_ranges()[atoms]])
-        Q, sigma, _ = np.linalg.svd(P[:, aos], full_matrices=False)
+        P = self._SC_virt[aos].T
+        P = P / np.maximum(np.linalg.norm(P, axis=0), 1e-300)
+        Q, sigma, _ = np.linalg.svd(P, full_matrices=False)
         return self._semicanonical(self.C_virt @ Q[:, sigma > 1e-3])
 
     def _semicanonical(self, C):
         """Rotate virtual orbitals so that their Fock matrix is diagonal."""
-        X = self.C_virt.T @ self.S @ C
+        X = self._SC_virt.T @ C
         e, W = np.linalg.eigh(X.T @ (self.eps["v"][:, None] * X))
         return C @ W, e
 
@@ -258,28 +306,17 @@ class _LocalPT2:
         blocks = (B[:, :nc, :na], B[:, :nc, na:], B[:, nc:, na:])
         return tuple(np.ascontiguousarray(X.transpose(1, 2, 0)) for X in blocks)
 
-    def refine(self, domain, small, cutoff, virtual_cutoff):
+    def _refine_domain(self, domain, factors):
         """
-        Reduce a domain to the pairs and virtual orbitals that matter.
-
-        Parameters
-        ----------
-        domain : _Domain
-            One of the `candidates`.
-        small : NDArray
-            Amplitudes of the target with a single virtual index, shape (nvirt, n), in
-            the semicanonical virtual orbitals.
-        cutoff : float
-            Keep pairs with an estimated energy of at least this value.
-        virtual_cutoff : float
-            Keep natural virtual orbitals with an occupation of at least this value.
+        Reduce one of the `_candidates`.
 
         Returns
         -------
         B, e_v
             The integrals in the final domain and the energies of its virtual orbitals,
-            for `solve`.
+            for `_solve_domain`.
         """
+        cutoff, virtual_cutoff = self.pair_cutoff, self.virtual_cutoff
         if cutoff == 0 and virtual_cutoff == 0:
             domain.C_virt = self.C_virt
             return self._integrals(domain, self.C_virt), self.eps["v"]
@@ -296,7 +333,7 @@ class _LocalPT2:
         keep[0] = True
         domain.with_active &= bool(active_size >= cutoff)
         if virtual_cutoff > 0:
-            L = (C.T @ self.S @ self.C_virt) @ small
+            L = (C.T @ self._SC_virt) @ factors
             occ, W = np.linalg.eigh(D(keep, domain.with_active) + 2.0 * L @ L.T)
             nkeep = max(1, int(np.sum(occ >= virtual_cutoff)))
             W = W[:, ::-1][:, :nkeep]
@@ -387,93 +424,150 @@ class _LocalPT2:
 
     # Energies
 
-    def solve(self, domain, B=None, e_v=None):
+    def _solve_domain(self, domain, B=None, e_v=None):
         """
-        The energy, effective Hamiltonian, and densities of a target.
+        The `_DomainResult` of a target.
 
-        `B` and `e_v` are what `refine` returned, if the reference has not changed since.
+        `B` and `e_v` are what `_refine_domain` returned, if there is no newer reference.
         """
-        s, e_a = self.s, self.eps["a"]
-        nc, nv = len(domain.partners), domain.C_virt.shape[1]
-        na = len(e_a)
         C_virt = domain.C_virt
         if B is None:
             C_virt, e_v = self._semicanonical(domain.C_virt)
             B = self._integrals(domain, C_virt)
-        e_c, Y = np.linalg.eigh(self.F_loc[np.ix_(domain.partners, domain.partners)])
-        x = Y[0]  # the target
-        B_ca, B_cv, B_av = B
-        B_cv = np.tensordot(Y.T, B_cv, axes=1)
+        partners = np.ix_(domain.partners, domain.partners)
+        e_c, U = np.linalg.eigh(self.F_loc[partners])
+        amplitudes = _TargetAmplitudes(U[0], e_c, self.eps["a"], e_v, U, B, self.s)
 
-        def renormalize(V, e, *eps):
-            """
-            Renormalized integrals and amplitudes of V[k,...]. `e` is the energy of the
-            index that V does not carry.
-            """
-            H, T = np.array(V, order="C"), np.array(V, order="C")
-            renormalize_3index(H, T, e, *eps, s)
-            return H, T
-
-        def project(X):
-            """Project the first index on the target."""
-            return np.tensordot(x[: len(X)], X, axes=1)
-
-        E, hbar1 = 0.0, np.zeros((na, na))
-        D_virt = np.zeros((nv, nv))
-
-        # ccvv, with V[k,j,a,b] = V[j,k,b,a] for the pairs with k > j
-        B_flat = B_cv.reshape(nc * nv, -1)
-        Hs, Ts = np.zeros((2, nc, nv, nv))
-        for j in range(nc):
-            V = (B_flat[: (j + 1) * nv] @ B_cv[j].T).reshape(j + 1, nv, nv)
-            H, T = renormalize(V, e_c[j], e_c[: j + 1], e_v, e_v)
-            Hs[j] += project(H)
-            Ts[j] += project(T)
-            Hs[:j] += x[j] * H[:j].transpose(0, 2, 1)
-            Ts[:j] += x[j] * T[:j].transpose(0, 2, 1)
-        for H, T in zip(Hs, Ts):
-            E += np.sum(H * (2.0 * T - T.T))
-            D_virt += T @ T.T + T.T @ T
-        Ts = Ts.reshape(nc, -1)
-        D_core = Ts @ Ts.T
-
-        row = np.zeros(nc)
+        energy, D_core, D_virt = amplitudes.ccvv()
+        hbar1 = np.zeros_like(self.gamma1)
+        row = np.zeros(len(e_c))
         if domain.with_active:
-            # cavv
-            Hs, Ts = np.empty((2, na, nv, nv))
-            for u in range(na):
-                V = (B_flat @ B_av[u].T).reshape(nc, nv, nv)
-                H, T = renormalize(V, e_a[u], e_c, e_v, e_v)
-                Hs[u], Ts[u] = project(H), project(T)
-                row += T.reshape(nc, -1) @ Ts[u].ravel()
-                D_virt += Ts[u] @ Ts[u].T + Ts[u].T @ Ts[u]
-            Ss = 2.0 * Ts - Ts.transpose(0, 2, 1)
-            X = Hs.reshape(na, -1) @ Ss.reshape(na, -1).T
-            E += np.sum(X * self.gamma1)
+            X, row, D = amplitudes.cavv()
+            energy += np.sum(X * self.gamma1)
             hbar1 += 0.5 * X.T
+            D_virt += D
 
-            # ccav, with the target as the first or the second core index
-            B_ca = np.tensordot(Y.T, B_ca, axes=1)
-            T_ccav = np.empty((nc, 2, na, nv))
-            for j in range(nc):
-                V1 = (B_ca.reshape(nc * na, -1) @ B_cv[j].T).reshape(nc, na, nv)
-                V2 = (B_flat @ B_ca[j].T).reshape(nc, nv, na).transpose(0, 2, 1)
-                H1, T1 = map(project, renormalize(V1, e_c[j], e_c, e_a, e_v))
-                H2, T2 = map(project, renormalize(V2, e_c[j], e_c, e_a, e_v))
-                X = H1 @ (2.0 * T1 - T2).T + H2 @ (2.0 * T2 - T1).T
-                E += 0.5 * np.sum(X * self.eta1)
-                hbar1 -= 0.25 * X
-                D_virt += T1.T @ T1 + T2.T @ T2
-                T_ccav[j] = T1, T2
-            T_ccav = T_ccav.reshape(nc, -1)
-            D_core += T_ccav @ T_ccav.T
+            X, D, D_v = amplitudes.ccav()
+            energy += 0.5 * np.sum(X * self.eta1)
+            hbar1 -= 0.25 * X
+            D_core += D
+            D_virt += D_v
 
         # back to the localized core orbitals and to the virtual orbitals as given
         X = C_virt.T @ self.S @ domain.C_virt
-        return _DomainResult(
-            energy=E + domain.correction,
-            hbar1=hbar1,
-            D_core=2.0 * Y @ D_core @ Y.T,
+        densities = _TargetDensities(
+            partners=domain.partners,
+            C_virt=domain.C_virt,
+            D_core=2.0 * U @ D_core @ U.T,
             D_virt=2.0 * X.T @ D_virt @ X,
-            D_active_row=2.0 * Y @ row,
+            D_active_row=2.0 * U @ row,
         )
+        return _DomainResult(energy + domain.correction, hbar1, densities)
+
+
+class _TargetAmplitudes:
+    """
+    The amplitudes of one target in the semicanonical orbitals of its domain.
+
+    Each method contracts the renormalized integrals H with S = 2 T - T^x, where T are
+    the first-order amplitudes, T^x their exchange, and the target is one of the core
+    indices. It also returns half of the densities of `_TargetDensities`.
+
+    Parameters
+    ----------
+    x : NDArray
+        The target in the semicanonical core orbitals.
+    e_c, e_a, e_v : NDArray
+        The orbital energies.
+    U : NDArray
+        The semicanonical core orbitals in those of the integrals, shape (nc, nc).
+    B : tuple[NDArray, NDArray, NDArray]
+        The three-index integrals from `_LocalPT2._integrals`.
+    s : float
+        The flow parameter.
+    """
+
+    def __init__(self, x, e_c, e_a, e_v, U, B, s):
+        self.x, self.s = x, s
+        self.e_c, self.e_a, self.e_v = e_c, e_a, e_v
+        B_ca, B_cv, self.B_av = B
+        self.B_ca = np.tensordot(U.T, B_ca, axes=1)
+        self.B_cv = np.tensordot(U.T, B_cv, axes=1)
+
+    def _renormalize(self, V, e, *eps):
+        """
+        Renormalized integrals and amplitudes of V[k,...]. `e` is the energy of the index
+        that V does not carry.
+        """
+        H, T = np.array(V, order="C"), np.array(V, order="C")
+        renormalize_3index(H, T, e, *eps, self.s)
+        return H, T
+
+    def _project(self, X):
+        """Project the first index, or the first part of it, on the target."""
+        return np.tensordot(self.x[: len(X)], X, axes=1)
+
+    def ccvv(self):
+        """The energy, and the core and virtual densities."""
+        nc, nv = self.B_cv.shape[:2]
+        B_flat = self.B_cv.reshape(nc * nv, -1)
+        # H and T[j,a,b] with the target as the other core index. V[k,j,a,b] = V[j,k,b,a]
+        # gives the pairs with k > j.
+        H, T = np.zeros((2, nc, nv, nv))
+        for j in range(nc):
+            V = (B_flat[: (j + 1) * nv] @ self.B_cv[j].T).reshape(j + 1, nv, nv)
+            H_j, T_j = self._renormalize(
+                V, self.e_c[j], self.e_c[: j + 1], self.e_v, self.e_v
+            )
+            for X, X_j in ((H, H_j), (T, T_j)):
+                X[j] += self._project(X_j)
+                X[:j] += self.x[j] * X_j[:j].transpose(0, 2, 1)
+        E, D_virt = 0.0, np.zeros((nv, nv))
+        for H_j, T_j in zip(H, T):
+            E += np.sum(H_j * (2.0 * T_j - T_j.T))
+            D_virt += T_j @ T_j.T + T_j.T @ T_j
+        T = T.reshape(nc, -1)
+        return E, T @ T.T, D_virt
+
+    def cavv(self):
+        """
+        X[u,v] = sum_ab H[iu,ab] S[iv,ab], the row of the target in the core density, and
+        the virtual density.
+        """
+        nc, nv = self.B_cv.shape[:2]
+        na = len(self.e_a)
+        B_flat = self.B_cv.reshape(nc * nv, -1)
+        H, T = np.empty((2, na, nv, nv))
+        row, D_virt = np.zeros(nc), np.zeros((nv, nv))
+        for u in range(na):
+            V = (B_flat @ self.B_av[u].T).reshape(nc, nv, nv)
+            H_u, T_u = self._renormalize(V, self.e_a[u], self.e_c, self.e_v, self.e_v)
+            H[u], T[u] = self._project(H_u), self._project(T_u)
+            row += T_u.reshape(nc, -1) @ T[u].ravel()
+            D_virt += T[u] @ T[u].T + T[u].T @ T[u]
+        S = 2.0 * T - T.transpose(0, 2, 1)
+        return H.reshape(na, -1) @ S.reshape(na, -1).T, row, D_virt
+
+    def ccav(self):
+        """
+        X[u,v] = sum_ja (H[ij,ua] S[ij,va] + H[ji,ua] S[ji,va]), and the core and virtual
+        densities.
+        """
+        nc, nv = self.B_cv.shape[:2]
+        na = len(self.e_a)
+        B_ca_flat = self.B_ca.reshape(nc * na, -1)
+        B_cv_flat = self.B_cv.reshape(nc * nv, -1)
+        eps = self.e_c, self.e_a, self.e_v
+        X, D_virt = np.zeros((na, na)), np.zeros((nv, nv))
+        T = np.empty((nc, 2, na, nv))
+        for j in range(nc):
+            # the target as the first and as the second core index
+            V1 = (B_ca_flat @ self.B_cv[j].T).reshape(nc, na, nv)
+            V2 = (B_cv_flat @ self.B_ca[j].T).reshape(nc, nv, na).transpose(0, 2, 1)
+            H1, T1 = map(self._project, self._renormalize(V1, self.e_c[j], *eps))
+            H2, T2 = map(self._project, self._renormalize(V2, self.e_c[j], *eps))
+            X += H1 @ (2.0 * T1 - T2).T + H2 @ (2.0 * T2 - T1).T
+            D_virt += T1.T @ T1 + T2.T @ T2
+            T[j] = T1, T2
+        T = T.reshape(nc, -1)
+        return X, T @ T.T, D_virt
