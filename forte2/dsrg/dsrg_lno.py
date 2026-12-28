@@ -1,4 +1,3 @@
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from threading import Lock
@@ -7,12 +6,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.sparse.csgraph import connected_components
 
-try:
-    from threadpoolctl import threadpool_limits
-except ImportError:
-    threadpool_limits = None
-
-from forte2.helpers import logger
+from forte2.helpers import logger, parallel
 from forte2.helpers.matrix_functions import invsqrt_matrix
 from forte2.jkbuilder.jkbuilder import FockBuilderOTF
 from forte2.jkbuilder.screened_jkbuilder import FockBuilderScreened
@@ -320,7 +314,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             return local.solve(domain, *integrals)
 
         return list(
-            _solve_in_parallel(
+            parallel.run_parallel(
                 solve, range(self.ncore), lambda i: len(self._domains[i].partners)
             )
         )
@@ -358,7 +352,12 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         """Solve the clusters in parallel, and yield their results in order."""
         shared = _SharedData(self, self._densities)
         spaces = self._spaces
-        nworkers = _parallel_setup(len(spaces))[0]
+        nworkers = parallel.num_workers(len(spaces))
+        if parallel.threadpool_limits is None and cpp_helpers.get_num_threads() > 1:
+            logger.log_warning(
+                "LNO-DSRG-MRPT3 runs one cluster at a time. Install threadpoolctl to "
+                "run them in parallel."
+            )
         logger.log_info1(
             f"\nLNO-DSRG-MRPT3: {len(spaces)} clusters, {nworkers} at a time, core "
             f"cutoff {self.core_cutoff:.1e}, virtual cutoff {self.virtual_cutoff:.1e}, "
@@ -369,7 +368,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             f"{'target':>8} {'ncore':>6} {'nvirt':>6} {'naux':>6} {'E(PT2)':>18} "
             f"{'E(PT3 terms)':>18}"
         )
-        for result in _solve_in_parallel(
+        for result in parallel.run_parallel(
             lambda space: self._solve_cluster(shared, space, form_hbar),
             spaces,
             lambda space: space.cost(self.nact),
@@ -604,42 +603,6 @@ class _SharedData:
         weights = np.sum((self._S_half @ C) ** 2, axis=1)
         fractions = np.array([weights[i:j].mean() for i, j in self._ao_ranges])
         return np.flatnonzero(fractions >= min(cutoff, fractions.max()))
-
-
-def _parallel_setup(nclusters):
-    """The number of clusters to run at a time, and a context that limits BLAS."""
-    nthreads = cpp_helpers.get_num_threads()
-    if threadpool_limits is None:
-        if nthreads > 1:
-            logger.log_warning(
-                "LNO-DSRG-MRPT3 runs one cluster at a time. Install threadpoolctl to "
-                "run them in parallel."
-            )
-        return 1, nullcontext()
-    nworkers = min(nthreads, nclusters)
-    if nworkers == 1:
-        return 1, nullcontext()
-    return nworkers, threadpool_limits(nthreads // nworkers, user_api="blas")
-
-
-def _solve_in_parallel(solve, items, cost):
-    """
-    Call `solve` for each item, and yield the results in order.
-
-    The items with the largest cost start first, so that none of them is left to run
-    alone at the end.
-    """
-    nworkers, blas_limits = _parallel_setup(len(items))
-    by_cost = sorted(range(len(items)), key=lambda i: cost(items[i]), reverse=True)
-    with blas_limits, ThreadPoolExecutor(nworkers) as pool:
-        futures = {i: pool.submit(solve, items[i]) for i in by_cost}
-        try:
-            for i in range(len(items)):
-                yield futures[i].result()
-        except BaseException:
-            # don't solve the remaining items before raising
-            pool.shutdown(wait=False, cancel_futures=True)
-            raise
 
 
 class _ClusterMRPT3(DSRG_MRPT3):

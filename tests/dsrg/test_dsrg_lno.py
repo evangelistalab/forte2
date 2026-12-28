@@ -5,6 +5,7 @@ from forte2 import AVAS, CISolver, MCOptimizer, RHF, State, System
 from forte2.dsrg import DSRG_FNO, DSRG_MRPT2, DSRG_MRPT3, LNO_DSRG_MRPT3
 from forte2.dsrg import dsrg_lno
 from forte2.dsrg.dsrg_lno import _compress_auxiliary, _lno_densities, _reduce_pairs
+from forte2.helpers import parallel
 from forte2.helpers.comparisons import approx, approx_abs, approx_vtight
 from forte2.jkbuilder.jkbuilder import FockBuilderOTF
 
@@ -269,7 +270,7 @@ def test_lno_densities():
 
 
 def _needs_threadpoolctl():
-    if dsrg_lno.threadpool_limits is None:
+    if parallel.threadpool_limits is None:
         pytest.skip("threadpoolctl is not installed")
 
 
@@ -285,7 +286,7 @@ def test_lno_parallel_clusters(monkeypatch, on_the_fly):
     energies = []
     for nthreads in (1, 4):
         monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", str(nthreads))
-        assert dsrg_lno._parallel_setup(5)[0] == nthreads
+        assert parallel.num_workers(5) == nthreads
         lno = LNO_DSRG_MRPT3(
             frozen_core_orbitals=2, core_cutoff=1e-4, virtual_cutoff=1e-5
         )(mc)
@@ -293,6 +294,21 @@ def test_lno_parallel_clusters(monkeypatch, on_the_fly):
         assert [c.target for c in lno.clusters] == [0, 1, 2, 3, None]
         energies.append([(c.e_pt2, c.e_pt3) for c in lno.clusters])
     assert np.array(energies[1]) == approx_vtight(np.array(energies[0]))
+
+
+def test_lno_restores_blas_threads(monkeypatch):
+    """The clusters limit the threads of BLAS, but only while they run."""
+    _needs_threadpoolctl()
+    from threadpoolctl import threadpool_info, threadpool_limits
+
+    def blas_threads():
+        return [x["num_threads"] for x in threadpool_info() if x["user_api"] == "blas"]
+
+    monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "2")
+    with threadpool_limits(2, user_api="blas"):
+        before = blas_threads()
+        LNO_DSRG_MRPT3(frozen_core_orbitals=2)(_n2_reference()).run()
+        assert blas_threads() == before
 
 
 def test_lno_cluster_failure(monkeypatch):
@@ -520,8 +536,8 @@ def test_lno_localization_is_unique(monkeypatch):
 def test_lno_without_threadpoolctl(monkeypatch):
     """Without control over BLAS threads, clusters run one at a time."""
     monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
-    monkeypatch.setattr(dsrg_lno, "threadpool_limits", None)
-    assert dsrg_lno._parallel_setup(5)[0] == 1
+    monkeypatch.setattr(parallel, "threadpool_limits", None)
+    assert parallel.num_workers(5) == 1
 
 
 def test_lno_all_orbitals_discarded():
