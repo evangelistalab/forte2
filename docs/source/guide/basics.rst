@@ -107,7 +107,7 @@ If the environment variable ``FORTE_NUM_THREADS_OVERRIDE`` is set, Forte2 uses t
 Otherwise, it uses the smallest of the logical CPU count, the CPU affinity mask, and ``OMP_NUM_THREADS``, ``OMP_THREAD_LIMIT``, and ``SLURM_CPUS_PER_TASK`` where they are set.
 The logical CPU count includes hyperthreads.
 
-``LNO_DSRG_MRPT3`` solves as many clusters at the same time as this count, which needs the optional package ``threadpoolctl``.
+``LNO_DSRG_MRPT3`` solves as many clusters at the same time as this count, which needs the optional package ``threadpoolctl`` and a BLAS library that it supports, such as OpenBLAS or MKL, but not Accelerate.
 Each running cluster holds its own integrals and amplitudes, so lower the count if memory is short.
 SCF and CASSCF with ``df_screening_tol`` (see below) also run faster with ``threadpoolctl``.
 
@@ -125,4 +125,5 @@ Two options of ``System`` need less memory:
 With ``df_screening_tol``, ``LNO_DSRG_MRPT3(fitting_cutoff=0.1)`` also fits the integrals of each cluster with the auxiliary functions of nearby atoms only.
 It also computes the DSRG-MRPT2 energy in domains around each localized core orbital when the domains are much smaller than the molecule.
 This is faster for extended molecules, such as chains of more than about 20 carbon atoms, and changes the energy by about 3 microhartree per carbon atom.
+Geometry optimizations and finite differences make this choice once.
 Set ``local_pt2=False`` to turn it off, for example to compare energies along a reaction path on which the domains could change.

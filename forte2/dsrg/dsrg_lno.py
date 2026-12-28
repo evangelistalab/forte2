@@ -87,7 +87,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         Keep the natural auxiliary functions of each cluster with an eigenvalue
         (in Hartree) of at least this value [1]_. Zero keeps the auxiliary basis of
         the whole molecule. If all five cutoffs are zero, the result is that of
-        DSRG-MRPT3, unless the DSRG-MRPT2 energy is computed in domains.
+        DSRG-MRPT3, unless ``local_pt2=True``.
     fitting_cutoff : float, optional, default=0.0
         Fit the integrals of each cluster with the auxiliary functions of nearby atoms
         only. An atom is nearby if the orbitals of the cluster span at least this
@@ -105,13 +105,18 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         Compute the DSRG-MRPT2 energy, and the natural orbitals of the clusters, in
         domains around each localized core orbital, instead of in the full orbital
         space. "auto" does so if a domain has at most half of the core orbitals on
-        average. This requires a `System` with ``df_screening_tol``.
+        average, unless a zero cutoff asks for all orbitals. The same object keeps this
+        choice for other geometries of a molecule, so that finite differences and
+        geometry optimizations use a single method. Domains require a `System` with
+        ``df_screening_tol``.
     pt2_pair_cutoff : float, optional, default=1e-6
         With ``local_pt2``, a domain has the core orbitals with an estimated pair energy
-        (in Hartree) of at least this value. The energy of the others is estimated.
+        (in Hartree) of at least this value, or ``core_cutoff`` if that is smaller. The
+        energy of the others is estimated.
     pt2_virtual_cutoff : float, optional, default=1e-7
         With ``local_pt2``, a domain has the natural virtual orbitals with an estimated
-        occupation number of at least this value. The energy of the others is estimated.
+        occupation number of at least this value, or ``virtual_cutoff`` if that is
+        smaller. The energy of the others is estimated.
     relax_reference, relax_maxiter, relax_tol : optional
         The reference relaxation options, as for `DSRG_MRPT3`.
     frozen_core_orbitals, frozen_virtual_orbitals : int | list[int], optional
@@ -169,10 +174,10 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     advance. Few combinations of the pairs :math:`ij` have a significant weight, because
     the energy is that of one target orbital, and the ladder is computed for those.
 
-    With the optional package threadpoolctl, as many clusters run at the same time
-    as Forte2 has threads, and BLAS threads share what is left. Every running
-    cluster holds its own integrals and amplitudes, so fewer threads also need less
-    memory. Without threadpoolctl, the clusters run one after another.
+    With the optional package threadpoolctl and a BLAS library that it supports, as many
+    clusters run at the same time as Forte2 has threads, and BLAS threads share what is
+    left. Every running cluster holds its own integrals and amplitudes, so fewer threads
+    also need less memory. Otherwise, the clusters run one after another.
 
     References
     ----------
@@ -216,6 +221,9 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             )
         if self.local_pt2 != "auto":
             self.local_pt2 = bool(self.local_pt2)
+        # The molecule of the last calculation with "auto", and the choice made for it.
+        # Unlike other results, this must survive a new geometry.
+        self._auto_choice = None, False
         if self.do_compute_1rdm_vv:
             raise ValueError("LNO_DSRG_MRPT3 does not compute a 1-RDM.")
 
@@ -253,7 +261,10 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
                     raise ValueError(f"{name} requires a System with df_screening_tol.")
                 builder._check_local_fit()
         self._may_use_domains = self.local_pt2 is True or (
-            self.local_pt2 == "auto" and screened and builder.metric_ortho_rtol is None
+            self.local_pt2 == "auto"
+            and screened
+            and builder.metric_ortho_rtol is None
+            and min(self.core_cutoff, self.virtual_cutoff) > 0
         )
         self._domains = self._domain_results = None
         self.uses_local_pt2 = False
@@ -290,15 +301,33 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             return
         C_loc = self._C_semican[:, self.core] @ self._localize_core()
         local = _LocalPT2(self, eps, cumulants, C_loc)
-        domains = local.candidates(self.pt2_pair_cutoff)
+        domains = local.candidates(self._pt2_cutoffs()[0])
         size = np.mean([len(d.partners) for d in domains])
-        self.uses_local_pt2 = self.local_pt2 is True or bool(size <= 0.5 * self.ncore)
+        if self.local_pt2 is True:
+            self.uses_local_pt2 = True
+        else:
+            molecule = (tuple(self.system.atomic_charges), self.ncore, self.nvirt)
+            if molecule != self._auto_choice[0]:
+                self._auto_choice = molecule, bool(size <= 0.5 * self.ncore)
+            self.uses_local_pt2 = self._auto_choice[1]
         logger.log_info1(
             f"\nLNO-DSRG-MRPT3: domains of {size:.0f} of {self.ncore} core orbitals on "
             f"average, DSRG-MRPT2 in {'the domains' if self.uses_local_pt2 else 'the full space'}"
         )
         if self.uses_local_pt2:
             self._domains, self._C_loc = domains, C_loc
+
+    def _pt2_cutoffs(self):
+        """
+        The pair and virtual cutoffs of the domains.
+
+        A cluster takes its orbitals from the domain, which therefore needs all those
+        that the cutoffs of the cluster ask for.
+        """
+        return (
+            min(self.pt2_pair_cutoff, self.core_cutoff),
+            min(self.pt2_virtual_cutoff, self.virtual_cutoff),
+        )
 
     def _solve_domains(self, small=None):
         """
@@ -314,9 +343,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             domain = self._domains[i]
             if small is None:
                 return local.solve(domain)
-            integrals = local.refine(
-                domain, small[i], self.pt2_pair_cutoff, self.pt2_virtual_cutoff
-            )
+            integrals = local.refine(domain, small[i], *self._pt2_cutoffs())
             return local.solve(domain, *integrals)
 
         return list(
@@ -359,10 +386,11 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         shared = _SharedData(self, self._densities)
         spaces = self._spaces
         nworkers = parallel.num_workers(len(spaces))
-        if parallel.threadpool_limits is None and cpp_helpers.get_num_threads() > 1:
+        if not parallel.can_limit_blas() and cpp_helpers.get_num_threads() > 1:
             logger.log_warning(
-                "LNO-DSRG-MRPT3 runs one cluster at a time. Install threadpoolctl to "
-                "run them in parallel."
+                "LNO-DSRG-MRPT3 runs one cluster at a time. To run them in parallel, "
+                "install threadpoolctl and use a BLAS library that it supports, such as "
+                "OpenBLAS or MKL."
             )
         logger.log_info1(
             f"\nLNO-DSRG-MRPT3: {len(spaces)} clusters, {nworkers} at a time, core "

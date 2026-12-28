@@ -1,24 +1,44 @@
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from threading import local
 
 try:
-    from threadpoolctl import threadpool_limits
+    from threadpoolctl import ThreadpoolController
 except ImportError:
-    threadpool_limits = None
+    ThreadpoolController = None
 
 from forte2.lib import cpp_helpers
 
 _this_thread = local()
 
 
+@cache
+def _blas_controller():
+    """What limits the threads of BLAS, or None if nothing can."""
+    if ThreadpoolController is None:
+        return None
+    controller = ThreadpoolController().select(user_api="blas")
+    # threadpoolctl does not know every library, for example not Accelerate
+    return controller if len(controller) > 0 else None
+
+
+def can_limit_blas():
+    """
+    Whether the threads of BLAS can be limited, which `run_parallel` relies on.
+
+    This needs the optional package threadpoolctl and a library that it supports, such
+    as OpenBLAS or MKL.
+    """
+    return _blas_controller() is not None
+
+
 def num_workers(nitems):
     """
     The number of items that `run_parallel` works on at a time.
 
-    This is one without the optional package threadpoolctl, which limits the threads of
-    BLAS, and inside an item of `run_parallel`.
+    This is one if `can_limit_blas` is false, and inside an item of `run_parallel`.
     """
-    if threadpool_limits is None or getattr(_this_thread, "is_worker", False):
+    if getattr(_this_thread, "is_worker", False) or not can_limit_blas():
         return 1
     return max(1, min(cpp_helpers.get_num_threads(), nitems))
 
@@ -41,25 +61,27 @@ def run_parallel(function, items, cost=None):
         The estimated cost of an item. The most expensive items start first, so that
         none of them is left to run alone at the end.
     """
+    nworkers = num_workers(len(items))
+    if nworkers == 1:
+        yield from map(function, items)
+        return
+
     order = range(len(items))
     if cost is not None:
         order = sorted(order, key=lambda i: cost(items[i]), reverse=True)
+    blas_threads = cpp_helpers.get_num_threads() // nworkers
 
-    def call(item):
+    def start_worker():
         _this_thread.is_worker = True
-        return function(item)
+        # MKL and libraries that use OpenMP have a separate limit for each thread
+        _blas_controller().limit(limits=blas_threads)
 
-    nworkers = num_workers(len(items))
-    if nworkers == 1:
-        for item in items:
-            yield function(item)
-        return
-    # This sets the limit right away, and restores it on leaving the context.
-    blas_limits = threadpool_limits(
-        cpp_helpers.get_num_threads() // nworkers, user_api="blas"
-    )
-    with blas_limits, ThreadPoolExecutor(nworkers) as pool:
-        futures = {i: pool.submit(call, items[i]) for i in order}
+    # The other libraries have a single limit, which this context restores.
+    with (
+        _blas_controller().limit(limits=blas_threads),
+        ThreadPoolExecutor(nworkers, initializer=start_worker) as pool,
+    ):
+        futures = {i: pool.submit(function, items[i]) for i in order}
         try:
             for i in range(len(items)):
                 yield futures[i].result()

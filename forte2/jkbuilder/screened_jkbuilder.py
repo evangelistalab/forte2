@@ -82,21 +82,23 @@ class FockBuilderScreened(FockBuilder):
         """Compute the integrals if needed, and convert them to B or to (P|mn)."""
         with self._lock:
             self._build()
-            if self._is_fitted != fitted:
-                if not fitted:
-                    self._check_local_fit()
-                for i0 in range(0, self._data.shape[0], self._batch(self.naux)):
-                    rows = self._data[i0 : i0 + self._batch(self.naux)]
-                    if fitted:
-                        self._fit(rows)
-                    else:
-                        sp.linalg.blas.dtrmm(
-                            1.0, self._L, rows.T, lower=1, overwrite_b=1
-                        )
-                self._is_fitted = fitted
+            if self._is_fitted == fitted:
+                return
+            if not fitted:
+                self._check_local_fit()
+            # If this is interrupted, some integrals are converted and some are not.
+            # Leave none behind, so that the next call computes them again.
+            data, self._data = self._data, None
+            step = self._batch(self.naux, _TRANSFORM_BUFFER)
+            for i0 in range(0, len(data), step):
+                if fitted:
+                    self._fit(data[i0 : i0 + step])
+                else:
+                    self._unfit(data[i0 : i0 + step])
+            self._data, self._is_fitted = data, fitted
 
     @staticmethod
-    def _batch(row_size, buffer=_TRANSFORM_BUFFER):
+    def _batch(row_size, buffer):
         """The number of rows of doubles that fit in a buffer."""
         return max(1, buffer // (8 * row_size))
 
@@ -116,10 +118,7 @@ class FockBuilderScreened(FockBuilder):
         shell_of = np.repeat(np.arange(basis.nshells), np.diff(offsets))
         candidates = self._candidate_shells()
 
-        # Memory that is never written is not used, so allocate the upper bound.
-        sizes = np.diff(offsets)
-        nmax = int(np.sum(np.tril(candidates) * np.outer(sizes, sizes)))
-        data = np.empty((nmax, self.naux))
+        data = np.empty((0, self.naux))
         rows, cols, npairs = [], [], 0
         for s0, s1 in centers:
             # the partners of the shells of this atom, in runs of consecutive shells
@@ -142,6 +141,8 @@ class FockBuilderScreened(FockBuilder):
                 keep = largest[pair] >= self.screening_tol
 
                 end = npairs + int(np.sum(keep))
+                # Growing the array in place needs no second copy of the integrals.
+                data.resize((end, self.naux), refcheck=False)
                 np.compress(keep, B, axis=0, out=data[npairs:end])
                 rows.append(m[keep])
                 cols.append(n[keep])
@@ -149,7 +150,7 @@ class FockBuilderScreened(FockBuilder):
 
         self._rows, self._cols = np.concatenate(rows), np.concatenate(cols)
         self._index_partners(npairs)
-        self._data, self._is_fitted = data[:npairs], True
+        self._data, self._is_fitted = data, True
         logger.log_info1(
             f"[FockBuilderScreened]: {npairs} of {self.nbf * (self.nbf + 1) // 2} AO "
             f"pairs above {self.screening_tol:.1e}, {self._data.nbytes / 1024**3:.2f} GB"
@@ -215,6 +216,10 @@ class FockBuilderScreened(FockBuilder):
             rows[:] = rows @ self._X.T
         else:
             sp.linalg.blas.dtrsm(1.0, self._L, rows.T, lower=1, overwrite_b=1)
+
+    def _unfit(self, rows):
+        """B[mn,Q] -> (mn|P), in place, for a C-contiguous array of rows."""
+        sp.linalg.blas.dtrmm(1.0, self._L, rows.T, lower=1, overwrite_b=1)
 
     def _apply_metric_transpose(self, y):
         """Contract the first index of y with the transpose of M^{-1/2}."""
@@ -342,7 +347,7 @@ class FockBuilderScreened(FockBuilder):
         # the first step costs more, so it gets the smaller set of orbitals
         swap = C2.shape[1] > C1.shape[1]
         first, second = (C1, C2) if swap else (C2, C1)
-        step = self._batch(self.nbf * max(1, first.shape[1]))
+        step = self._batch(self.nbf * max(1, first.shape[1]), _TRANSFORM_BUFFER)
         pos = 0
         for start, stop in ranges:
             for p0 in range(start, stop, step):

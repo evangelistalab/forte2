@@ -173,6 +173,28 @@ def test_contract_auxiliary():
     assert builder.contract_auxiliary(X, C1, C2) == approx_abs(expected, 1e-8)
 
 
+def test_interrupted_conversion(monkeypatch):
+    """Integrals that were converted only in part are computed again."""
+    builder = FockBuilderScreened(_system())
+    C = _random((builder.nbf, 3))
+    expected = builder.B_tensor_gen_block(C, C)
+    monkeypatch.setattr(
+        "forte2.jkbuilder.screened_jkbuilder._TRANSFORM_BUFFER",
+        8 * builder.naux * (builder.npairs // 3),
+    )
+    unfit, calls = builder._unfit, []
+
+    def interrupt(rows):
+        if calls:
+            raise KeyboardInterrupt
+        calls.append(unfit(rows))
+
+    monkeypatch.setattr(builder, "_unfit", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        builder.prepare(fitted=False)
+    assert builder.B_tensor_gen_block(C, C) == approx_abs(expected, 1e-9)
+
+
 def test_screened_rhf(tmp_path):
     """The screened RHF energy and gradient, and copies of the system."""
     dense = RHF(charge=0, e_tol=1e-10)(_system())

@@ -7,8 +7,8 @@ from forte2.helpers import parallel
 
 @pytest.fixture
 def four_threads(monkeypatch):
-    if parallel.threadpool_limits is None:
-        pytest.skip("threadpoolctl is not installed")
+    if not parallel.can_limit_blas():
+        pytest.skip("The threads of BLAS cannot be limited")
     monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
 
 
@@ -59,3 +59,12 @@ def test_run_parallel_restores_blas(four_threads):
         with pytest.raises(RuntimeError, match="failed"):
             list(parallel.run_parallel(fail, range(4)))
         assert blas_threads() == before
+
+
+def test_run_parallel_without_control_of_blas(monkeypatch):
+    """Items run one by one if BLAS would use all threads for each of them."""
+    monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
+    monkeypatch.setattr(parallel, "_blas_controller", lambda: None)
+    assert parallel.num_workers(4) == 1
+    threads = list(parallel.run_parallel(lambda _: threading.get_ident(), range(4)))
+    assert threads == [threading.get_ident()] * 4

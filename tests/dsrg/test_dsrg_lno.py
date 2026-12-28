@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from forte2 import AVAS, CI, CISolver, MCOptimizer, RHF, State, System
+from forte2.base_classes.rebuild import rebind_method_chain, rebuild_method_chain
 from forte2.dsrg import DSRG_FNO, DSRG_MRPT2, DSRG_MRPT3, LNO_DSRG_MRPT3
 from forte2.dsrg import dsrg_lno
 from forte2.dsrg.dsrg_lno import _compress_auxiliary, _lno_densities, _reduce_pairs
@@ -269,15 +270,15 @@ def test_lno_densities():
     assert D_core[:nc] == approx_abs(Dc, 1e-10)
 
 
-def _needs_threadpoolctl():
-    if parallel.threadpool_limits is None:
-        pytest.skip("threadpoolctl is not installed")
+def _needs_parallel_clusters():
+    if not parallel.can_limit_blas():
+        pytest.skip("The threads of BLAS cannot be limited")
 
 
 @pytest.mark.parametrize("on_the_fly", [False, True])
 def test_lno_parallel_clusters(monkeypatch, on_the_fly):
     """Clusters solved at the same time give the same energies as one by one."""
-    _needs_threadpoolctl()
+    _needs_parallel_clusters()
     # too little memory for the B tensor makes the builder reuse scratch buffers
     mc = _ch2o_reference(**({"jk_mem_thres_mb": 2} if on_the_fly else {}))
     mc.run()
@@ -298,7 +299,7 @@ def test_lno_parallel_clusters(monkeypatch, on_the_fly):
 
 def test_lno_restores_blas_threads(monkeypatch):
     """The clusters limit the threads of BLAS, but only while they run."""
-    _needs_threadpoolctl()
+    _needs_parallel_clusters()
     from threadpoolctl import threadpool_info, threadpool_limits
 
     def blas_threads():
@@ -313,7 +314,7 @@ def test_lno_restores_blas_threads(monkeypatch):
 
 def test_lno_cluster_failure(monkeypatch):
     """An error in one cluster reaches the caller."""
-    _needs_threadpoolctl()
+    _needs_parallel_clusters()
     monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
     solve = LNO_DSRG_MRPT3._solve_cluster
 
@@ -479,7 +480,7 @@ def test_lno_local_pt2_hbar():
 def test_lno_local_pt2_cutoffs():
     """The error of the domains decreases with the cutoffs."""
     mc = _ch2o_reference(df_screening_tol=0.0)
-    options = dict(frozen_core_orbitals=2, relax_reference="once")
+    options = dict(frozen_core_orbitals=2, core_cutoff=1e-4, virtual_cutoff=1e-4)
     full = LNO_DSRG_MRPT3(local_pt2=False, **options)(mc)
     full.run()
     errors = []
@@ -488,8 +489,46 @@ def test_lno_local_pt2_cutoffs():
             local_pt2=True, pt2_pair_cutoff=cutoff, pt2_virtual_cutoff=cutoff, **options
         )(mc)
         lno.run()
-        errors.append(abs(lno.E - full.E))
+        errors.append(abs(lno.E_pt2 - full.E_pt2))
     assert errors[1] < 1e-5 < errors[0] < 1e-2
+
+
+def test_lno_local_pt2_follows_cluster_cutoffs():
+    """Domains have the orbitals that tight cutoffs of the clusters ask for."""
+    mc = _ch2o_reference(df_screening_tol=0.0)
+    options = dict(frozen_core_orbitals=2, core_cutoff=1e-9, virtual_cutoff=1e-9)
+    clusters = []
+    for local_pt2 in (True, False):
+        lno = LNO_DSRG_MRPT3(local_pt2=local_pt2, **options)(mc)
+        lno.run()
+        clusters.append([(c.ncore, c.nvirt) for c in lno.clusters])
+    assert clusters[0] == clusters[1]
+
+
+def test_lno_local_pt2_choice_is_kept(monkeypatch):
+    """Displaced geometries use the domains, or not, as the first one did."""
+    monkeypatch.setattr(LNO_DSRG_MRPT3, "_solve_clusters", lambda *args: iter(()))
+    lno = LNO_DSRG_MRPT3(frozen_core_orbitals=4)(
+        _distant_molecules_reference(df_screening_tol=1e-6)
+    )
+    lno.run()
+    assert lno.uses_local_pt2
+
+    # the molecules meet, and all orbitals interact
+    system = lno.system
+    positions = system.atomic_positions.copy()
+    positions[4:7, 0] += 25.0 / 0.529177
+    positions[7:, 0] -= 25.0 / 0.529177
+    moved = system.with_geometry(positions)
+    rebind_method_chain(lno, moved)
+    lno.run()
+    assert lno.uses_local_pt2
+    fresh = rebuild_method_chain(lno, moved)
+    fresh.run()
+    assert not fresh.uses_local_pt2
+    # another molecule gets a new choice
+    lno(_ch2o_reference(df_screening_tol=1e-6)).run()
+    assert not lno.uses_local_pt2
 
 
 def test_lno_local_pt2_distant_molecules(monkeypatch):
@@ -600,13 +639,6 @@ def test_lno_localization_is_unique(monkeypatch):
         overlap = np.abs(expected.T @ lno._localize_core())
         # the same orbitals, up to their order and signs
         assert np.sort(overlap, axis=1)[:, -1] == approx_abs(np.ones(n), 1e-6)
-
-
-def test_lno_without_threadpoolctl(monkeypatch):
-    """Without control over BLAS threads, clusters run one at a time."""
-    monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
-    monkeypatch.setattr(parallel, "threadpool_limits", None)
-    assert parallel.num_workers(5) == 1
 
 
 def test_lno_all_orbitals_discarded():
