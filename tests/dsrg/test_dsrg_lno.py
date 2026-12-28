@@ -488,14 +488,33 @@ def test_lno_local_pt2_distant_molecules(monkeypatch):
     full.run()
     assert not full.uses_local_pt2
     assert lno.E_pt2 == approx_abs(full.E_pt2, 1e-7)
-    # Any two lone pairs of water are equally localized. Which ones the localization
-    # finds is arbitrary, and changes the energy of truncated clusters slightly.
-    assert lno.E == approx_abs(full.E, 5e-5)
+    assert lno.E == approx_abs(full.E, 1e-6)
 
     # one molecule is too small
     lno = LNO_DSRG_MRPT3()(_ch2o_reference(df_screening_tol=1e-10))
     lno.run()
     assert not lno.uses_local_pt2
+
+
+def test_lno_localization_is_unique(monkeypatch):
+    """The lone pairs of water do not depend on where the localization starts."""
+    mc = _distant_molecules_reference()
+    lno = LNO_DSRG_MRPT3(frozen_core_orbitals=4)(mc)
+    lno._startup()
+    expected = lno._localize_core()
+    localize = dsrg_lno.pipek_mezey_rotation
+    for seed in range(3):
+        n = lno.ncore
+        R = np.linalg.qr(np.random.default_rng(seed).normal(size=(n, n)))[0]
+
+        def start_from_random(Q, **options):
+            U, Q, nsweep = localize(R.T @ Q @ R, **options)
+            return R @ U, Q, nsweep
+
+        monkeypatch.setattr(dsrg_lno, "pipek_mezey_rotation", start_from_random)
+        overlap = np.abs(expected.T @ lno._localize_core())
+        # the same orbitals, up to their order and signs
+        assert np.sort(overlap, axis=1)[:, -1] == approx_abs(np.ones(n), 1e-6)
 
 
 def test_lno_without_threadpoolctl(monkeypatch):

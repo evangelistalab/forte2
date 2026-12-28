@@ -5,6 +5,7 @@ from threading import Lock
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.sparse.csgraph import connected_components
 
 try:
     from threadpoolctl import threadpool_limits
@@ -388,8 +389,8 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             return np.eye(0)
         iao = IAO.from_mos(self.system, self.mos, self.mo_space)
         Q = iao.charge_matrices(self._C_semican[:, self.core])
-        U, _, _ = pipek_mezey_rotation(Q, exponent=4, maxiter=200, g_tol=1e-7)
-        return U
+        U, Q, _ = pipek_mezey_rotation(Q, exponent=4, maxiter=200, g_tol=1e-7)
+        return U @ _separate_equivalent(Q, U.T @ (self.eps[self.core][:, None] * U))
 
     def _cluster_spaces(self):
         """The orbitals of every cluster, the active one last."""
@@ -810,6 +811,41 @@ class _ProjectedDSRGHelper(_DSRGHelper):
         # both core indices share the pair energy, which keeps the pair
         # symmetry T2[ijab] = T2[jiba] that the kernels assume
         return 0.5 * (first + np.einsum("jk,ikab->ijab", P, t, optimize=True))
+
+
+def _separate_equivalent(Q, F, tol=1e-3):
+    """
+    The rotation that makes localized orbitals with the same atomic charges unique.
+
+    The localization cannot tell orbitals with the same charges on every atom from their
+    combinations, for example two lone pairs of an atom, so which ones it finds depends
+    on rounding. This rotates each such set to diagonalize its Fock matrix.
+
+    Parameters
+    ----------
+    Q : NDArray
+        The charge matrices of the localized orbitals, shape (natom, norb, norb).
+    F : NDArray
+        The Fock matrix of the localized orbitals.
+    tol : float, optional, default=1e-3
+        How much the charges of any two combinations of equivalent orbitals may differ.
+
+    Returns
+    -------
+    NDArray
+        The orthogonal rotation, shape (norb, norb).
+    """
+    q = np.einsum("aii->ai", Q)
+    # the difference of the eigenvalues of each 2 x 2 block of Q, which does not depend
+    # on how the pair is rotated
+    split = np.sqrt((q[:, :, None] - q[:, None, :]) ** 2 + 4.0 * Q**2).max(axis=0)
+    np.fill_diagonal(split, 0.0)
+    nsets, sets = connected_components(split < tol, directed=False)
+    U = np.eye(len(F))
+    for i in range(nsets):
+        block = np.ix_(*[np.flatnonzero(sets == i)] * 2)
+        U[block] = np.linalg.eigh(F[block])[1]
+    return U
 
 
 def _natural_orbitals(D, cutoff):
