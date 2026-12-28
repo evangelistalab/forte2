@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from forte2 import CISolver, MCOptimizer, RHF, State, System
+from forte2 import AVAS, CISolver, MCOptimizer, RHF, State, System
 from forte2.dsrg import DSRG_FNO, DSRG_MRPT2, DSRG_MRPT3, LNO_DSRG_MRPT3
 from forte2.dsrg import dsrg_lno
 from forte2.dsrg.dsrg_lno import _compress_auxiliary, _lno_densities, _reduce_pairs
@@ -394,6 +394,110 @@ def test_lno_reduced_ladder_without_relaxation():
     assert energies[1] == approx_abs(energies[0], 1e-7)
 
 
+def _distant_molecules_reference(**system_options):
+    """CH2O, with the active orbitals, and two water molecules 30 angstrom away."""
+    xyz = CH2O_XYZ.strip()
+    for x in (-30.0, 30.0):
+        xyz += f"\nO {x} 0.000 0.000\nH {x} 0.757 0.587\nH {x} -0.757 0.587"
+    system = System(
+        xyz=xyz,
+        basis_set="cc-pVDZ",
+        auxiliary_basis_set="cc-pVTZ-JKFIT",
+        minao_basis_set="cc-pvtz-minao",
+        symmetry=False,
+        **system_options,
+    )
+    rhf = RHF(charge=0, e_tol=1e-12)(system)
+    avas = AVAS(subspace=["O1(2px)", "C1(2px)"], cas=(2, 2))(rhf)
+    ci_solver = CISolver(states=State(system=system, multiplicity=1, ms=0.0))
+    return MCOptimizer(ci_solver, e_tol=1e-10, g_tol=1e-7)(avas)
+
+
+@pytest.mark.parametrize("cumulants", ["full", "1-qdsrg"])
+def test_lno_local_pt2_untruncated(cumulants):
+    """Domains with all orbitals give the full-space energies while relaxing."""
+    options = dict(
+        frozen_core_orbitals=2,
+        relax_reference="twice",
+        cumulant_approximation=cumulants,
+    )
+    mc = _ch2o_reference(df_screening_tol=0.0)
+    full = LNO_DSRG_MRPT3(local_pt2=False, **options)(mc)
+    full.run()
+    lno = LNO_DSRG_MRPT3(
+        local_pt2=True, pt2_pair_cutoff=0, pt2_virtual_cutoff=0, **options
+    )(mc)
+    lno.run()
+    assert lno.uses_local_pt2 and not full.uses_local_pt2
+    assert lno.E_pt2 == approx(full.E_pt2)
+    assert np.array(lno.relax_energies) == approx(np.array(full.relax_energies))
+    for a, b in zip(lno.clusters, full.clusters, strict=True):
+        assert (a.target, a.ncore, a.nvirt) == (b.target, b.ncore, b.nvirt)
+        assert a.e_pt3 == approx(b.e_pt3)
+
+
+def test_lno_local_pt2_hbar():
+    """Domains with all orbitals give the full-space effective Hamiltonian."""
+    mc = _ch2o_reference(df_screening_tol=0.0)
+    hbars = []
+    for local_pt2 in (True, False):
+        lno = LNO_DSRG_MRPT3(
+            local_pt2=local_pt2,
+            pt2_pair_cutoff=0,
+            pt2_virtual_cutoff=0,
+            save_hbar=True,
+        )(mc)
+        lno.run()
+        hbars.append(lno.hbar)
+    for name in ("hbar0", "hbar1", "hbar2"):
+        x, y = (getattr(hbar, name) for hbar in hbars)
+        assert x == approx_abs(y, 1e-10)
+
+
+def test_lno_local_pt2_cutoffs():
+    """The error of the domains decreases with the cutoffs."""
+    mc = _ch2o_reference(df_screening_tol=0.0)
+    options = dict(frozen_core_orbitals=2, relax_reference="once")
+    full = LNO_DSRG_MRPT3(local_pt2=False, **options)(mc)
+    full.run()
+    errors = []
+    for cutoff in (1e-4, 1e-7):
+        lno = LNO_DSRG_MRPT3(
+            local_pt2=True, pt2_pair_cutoff=cutoff, pt2_virtual_cutoff=cutoff, **options
+        )(mc)
+        lno.run()
+        errors.append(abs(lno.E - full.E))
+    assert errors[1] < 1e-5 < errors[0] < 1e-2
+
+
+def test_lno_local_pt2_distant_molecules(monkeypatch):
+    """Domains stay on one molecule, and the switch is automatic."""
+    monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
+    options = dict(frozen_core_orbitals=4)
+    mc = _distant_molecules_reference(df_screening_tol=1e-10)
+    lno = LNO_DSRG_MRPT3(**options)(mc)
+    lno.run()
+    assert lno.uses_local_pt2
+    # five core orbitals of CH2O, which alone interact with the active ones, and four
+    # of each water molecule
+    assert lno.ncore == 13
+    assert max(len(domain.partners) for domain in lno._domains) == 5
+    assert sum(domain.with_active for domain in lno._domains) == 5
+
+    full = LNO_DSRG_MRPT3(local_pt2=False, **options)(mc)
+    full.run()
+    assert not full.uses_local_pt2
+    assert lno.E_pt2 == approx_abs(full.E_pt2, 1e-7)
+    # Any two lone pairs of water are equally localized. Which ones the localization
+    # finds is arbitrary, and changes the energy of truncated clusters slightly.
+    assert lno.E == approx_abs(full.E, 5e-5)
+
+    # one molecule is too small
+    lno = LNO_DSRG_MRPT3()(_ch2o_reference(df_screening_tol=1e-10))
+    lno.run()
+    assert not lno.uses_local_pt2
+
+
 def test_lno_without_threadpoolctl(monkeypatch):
     """Without control over BLAS threads, clusters run one at a time."""
     monkeypatch.setenv("FORTE_NUM_THREADS_OVERRIDE", "4")
@@ -430,6 +534,10 @@ def test_lno_invalid_input():
         LNO_DSRG_MRPT3(fitting_cutoff=-0.1)
     with pytest.raises(ValueError, match="ladder_cutoff"):
         LNO_DSRG_MRPT3(ladder_cutoff=-1e-7)
+    with pytest.raises(ValueError, match="pt2_pair_cutoff"):
+        LNO_DSRG_MRPT3(pt2_pair_cutoff=-1e-7)
+    with pytest.raises(ValueError, match="local_pt2"):
+        LNO_DSRG_MRPT3(local_pt2="yes")
     with pytest.raises(ValueError, match="cumulant_approximation"):
         LNO_DSRG_MRPT3(cumulant_approximation="3-qdsrg")
     with pytest.raises(ValueError, match="1-RDM"):
@@ -441,5 +549,7 @@ def test_lno_invalid_input():
         LNO_DSRG_MRPT3()(DSRG_FNO(num_virtuals=5)(mc))
     with pytest.raises(ValueError, match="df_screening_tol"):
         LNO_DSRG_MRPT3(fitting_cutoff=0.1)(mc).run()
+    with pytest.raises(ValueError, match="df_screening_tol"):
+        LNO_DSRG_MRPT3(local_pt2=True)(mc).run()
     with pytest.raises(ValueError, match="symmetry=False"):
         LNO_DSRG_MRPT3()(_n2_reference(symmetry=True)).run()

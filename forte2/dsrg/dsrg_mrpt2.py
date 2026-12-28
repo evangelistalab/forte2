@@ -88,6 +88,11 @@ class DSRG_MRPT2(SADSRGBase):
 
     def get_integrals(self):
         ints, cumulants = super().get_integrals()
+        self._add_two_body_integrals(ints, cumulants)
+        return ints, cumulants
+
+    def _add_two_body_integrals(self, ints, cumulants):
+        """Add the integrals "V" and "B" to those of `SADSRGBase`."""
         B = self._b_blocks(["ca", "cv", "aa", "av"])
         ints["V"] = self._v_blocks(B, self.dsrg_helper.hp_2_small_labels + ["aaaa"])
         # The streamed blocks are contracted from these one first index at a
@@ -97,7 +102,6 @@ class DSRG_MRPT2(SADSRGBase):
             "cv": B["cv"].transpose(1, 2, 0).copy(),
             "va": B["av"].transpose(2, 1, 0).copy(),
         }
-        return ints, cumulants
 
     def solve_dsrg(self, form_hbar=False):
         h = self.dsrg_helper
@@ -115,9 +119,7 @@ class DSRG_MRPT2(SADSRGBase):
             self.hbar1 = np.zeros((self.nact,) * 2)
             self.hbar2 = np.zeros((self.nact,) * 4)
             self._accumulate_hbar(F, V, T1, T2, S2, 0.5, store_large=False)
-        E += self._compute_pt2_energy_ccvv()
-        E += self._compute_pt2_energy_cavv(form_hbar)
-        E += self._compute_pt2_energy_ccav(form_hbar)
+        E += self._compute_pt2_energy_large(form_hbar)
         if self.do_compute_1rdm_vv:
             # symmetric up to numerical noise
             self.rdm1_vv = 0.5 * (self.rdm1_vv + self.rdm1_vv.T)
@@ -165,6 +167,14 @@ class DSRG_MRPT2(SADSRGBase):
         G -= 0.5 * c("vwey,zxfu,wz,uvxy->ef", t_aava, t_aava, g1, l2)
         G -= 0.5 * c("vwey,xzfu,wz,uvyx->ef", t_aava, t_aava, g1, l2)
         G += c("uvez,xyfw,xyzuwv->ef", t_aava, t_aava, l3)
+
+    def _compute_pt2_energy_large(self, form_hbar):
+        """The energy of the streamed blocks, whose part of hbar1 is added to it."""
+        return (
+            self._compute_pt2_energy_ccvv()
+            + self._compute_pt2_energy_cavv(form_hbar)
+            + self._compute_pt2_energy_ccav(form_hbar)
+        )
 
     def _compute_pt2_energy_ccvv(self):
         # E += einsum("mnef,mnef->", V["ccvv"], S2["ccvv"]), one m at a time

@@ -136,6 +136,16 @@ def test_local_fit():
         builder.B_tensor_local_fit(D1, D2, [])
 
 
+def test_contract_auxiliary():
+    """The contraction of the B tensor over its auxiliary index."""
+    system = _system()
+    builder = FockBuilderScreened(system)
+    C1, C2 = _random((system.nbf, 3)), _random((system.nbf, 4))[::-1]
+    X = _random((system.naux, 2))
+    expected = np.einsum("Qk,Qij->kij", X, builder.B_tensor_gen_block(C1, C2))
+    assert builder.contract_auxiliary(X, C1, C2) == approx_abs(expected, 1e-8)
+
+
 def test_screened_rhf(tmp_path):
     """The screened RHF energy and gradient, and copies of the system."""
     dense = RHF(charge=0, e_tol=1e-10)(_system())

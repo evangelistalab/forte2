@@ -262,6 +262,33 @@ class FockBuilderScreened(FockBuilder):
             return A @ v.real + 1j * (A @ v.imag)
         return A @ v
 
+    def contract_auxiliary(self, X, C1, C2):
+        """
+        The matrices sum_Q X[Q,k] B[Q,i,j] in two sets of orbitals, for each k.
+
+        This is what the B tensor of the orbitals would give, without forming it.
+
+        Parameters
+        ----------
+        X : NDArray
+            The coefficients, shape (naux, n).
+        C1, C2 : NDArray
+            The coefficients of the orbitals i and j, shape (nbf, n1) and (nbf, n2).
+
+        Returns
+        -------
+        NDArray
+            The matrices, shape (n, n1, n2).
+        """
+        self.prepare()
+        out = np.empty((X.shape[1], C1.shape[1], C2.shape[1]))
+        for k, x in enumerate(X.T):
+            M = np.zeros((self.nbf, self.nbf))
+            M[self._rows, self._cols] = self._data @ x
+            M[self._cols, self._rows] = M[self._rows, self._cols]
+            out[k] = C1.T @ M @ C2
+        return out
+
     def build_K(self, C):
         self.prepare()
         if not self.system.two_component:

@@ -24,6 +24,7 @@ from .dsrg_common import _DSRGHelper
 from .dsrg_fno import DSRG_FNO, _TruncatedReference
 from .dsrg_mrpt2 import DSRG_MRPT2
 from .dsrg_mrpt3 import DSRG_MRPT3
+from .lno_domains import _LocalPT2
 from .utils import compute_t2_block, rotate_active_ints
 
 
@@ -90,7 +91,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         Keep the natural auxiliary functions of each cluster with an eigenvalue
         (in Hartree) of at least this value [1]_. Zero keeps the auxiliary basis of
         the whole molecule. If all five cutoffs are zero, the result is that of
-        DSRG-MRPT3.
+        DSRG-MRPT3, unless the DSRG-MRPT2 energy is computed in domains.
     fitting_cutoff : float, optional, default=0.0
         Fit the integrals of each cluster with the auxiliary functions of nearby atoms
         only. An atom is nearby if the orbitals of the cluster span at least this
@@ -104,6 +105,17 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         orbitals each. The errors of the clusters add up: the default changed the
         energies of molecules with up to 27 carbon atoms by less than 0.1 microhartree.
         Zero computes the ladder of every pair.
+    local_pt2 : {"auto", True, False}, optional, default="auto"
+        Compute the DSRG-MRPT2 energy, and the natural orbitals of the clusters, in
+        domains around each localized core orbital, instead of in the full orbital
+        space. "auto" does so if a domain has at most half of the core orbitals on
+        average. This requires a `System` with ``df_screening_tol``.
+    pt2_pair_cutoff : float, optional, default=1e-6
+        With ``local_pt2``, a domain has the core orbitals with an estimated pair energy
+        (in Hartree) of at least this value. The energy of the others is estimated.
+    pt2_virtual_cutoff : float, optional, default=1e-7
+        With ``local_pt2``, a domain has the natural virtual orbitals with an estimated
+        occupation number of at least this value. The energy of the others is estimated.
     relax_reference, relax_maxiter, relax_tol : optional
         The reference relaxation options, as for `DSRG_MRPT3`.
     frozen_core_orbitals, frozen_virtual_orbitals : int | list[int], optional
@@ -118,8 +130,10 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     E_dsrg : float
         The LNO-DSRG-MRPT3 total energy evaluated with the current reference.
     E_pt2 : float
-        The DSRG-MRPT2 total energy in the full orbital space, with the current
-        reference.
+        The DSRG-MRPT2 total energy in the full orbital space, or from the domains if
+        `uses_local_pt2`, with the current reference.
+    uses_local_pt2 : bool
+        Whether the DSRG-MRPT2 energy was computed in domains.
     clusters : list[LNOCluster]
         The size and energies of each cluster, with the current reference.
     E_relaxed_ref, relax_energies, relax_eigvals, relax_eigvals_history, hbar
@@ -145,6 +159,14 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     still takes the integrals over all auxiliary functions, unless ``fitting_cutoff``
     limits those to nearby atoms.
 
+    With ``local_pt2``, the DSRG-MRPT2 energy is a sum over the localized core orbitals
+    as well. The amplitudes of a target use the semicanonical orbitals of its domain:
+    the core orbitals that interact with it, and natural virtual orbitals. Amplitudes
+    with the diagonal elements of the Fock matrix choose both, and estimate the energy
+    that they leave out. The domains and this estimate are kept while the reference
+    relaxes. Domains that change with the geometry make the energy slightly
+    discontinuous.
+
     The ladder of the amplitudes with two core indices contributes only to the energy,
     not to the effective Hamiltonian. The energy is linear in it,
     :math:`\sum_{ij} \langle W_{ij}, L(T_{ij}) \rangle`, with :math:`W_{ij}` known in
@@ -167,8 +189,12 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     auxiliary_cutoff: float = 3e-3
     fitting_cutoff: float = 0.0
     ladder_cutoff: float = 1e-7
+    local_pt2: bool | str = "auto"
+    pt2_pair_cutoff: float = 1e-6
+    pt2_virtual_cutoff: float = 1e-7
 
     clusters: list[LNOCluster] = field(init=False, default_factory=list)
+    uses_local_pt2: bool = field(init=False, default=False)
 
     def __post_init__(self):
         super().__post_init__()
@@ -178,11 +204,17 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             "auxiliary_cutoff",
             "fitting_cutoff",
             "ladder_cutoff",
+            "pt2_pair_cutoff",
+            "pt2_virtual_cutoff",
         ):
             if getattr(self, name) < 0:
                 raise ValueError(
                     f"{name} must be non-negative, got {getattr(self, name)}."
                 )
+        if self.local_pt2 not in ("auto", True, False):
+            raise ValueError(
+                f'local_pt2 must be "auto", True, or False, got {self.local_pt2!r}.'
+            )
         if self.do_compute_1rdm_vv:
             raise ValueError("LNO_DSRG_MRPT3 does not compute a 1-RDM.")
 
@@ -209,12 +241,21 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
                 f"{type(parent).__name__} span more than one irrep. Build the System "
                 "with symmetry=False."
             )
-        if self.fitting_cutoff > 0:
-            if not isinstance(parent.system.fock_builder, FockBuilderScreened):
-                raise ValueError(
-                    "A nonzero fitting_cutoff requires a System with df_screening_tol."
-                )
-            parent.system.fock_builder._check_local_fit()
+        builder = parent.system.fock_builder
+        screened = isinstance(builder, FockBuilderScreened)
+        for name, needed in (
+            ("A nonzero fitting_cutoff", self.fitting_cutoff > 0),
+            ("local_pt2=True", self.local_pt2 is True),
+        ):
+            if needed:
+                if not screened:
+                    raise ValueError(f"{name} requires a System with df_screening_tol.")
+                builder._check_local_fit()
+        self._may_use_domains = self.local_pt2 is True or (
+            self.local_pt2 == "auto" and screened and builder.metric_ortho_rtol is None
+        )
+        self._domains = self._domain_results = None
+        self.uses_local_pt2 = False
         self._spaces = None
         super()._startup()
 
@@ -223,9 +264,82 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         self._densities = super()._reference_densities()
         return self._densities
 
+    def _add_two_body_integrals(self, ints, cumulants):
+        if self._spaces is None and self._may_use_domains:
+            self._choose_domains(ints["eps"], cumulants)
+        if not self.uses_local_pt2:
+            return super()._add_two_body_integrals(ints, cumulants)
+
+        # Everything but B["cv"], the largest block
+        B = self._b_blocks(["ca", "aa", "av"])
+        labels = [x for x in self.dsrg_helper.hp_2_small_labels if x != "cava"]
+        ints["V"] = self._v_blocks(B, labels + ["aaaa"])
+        C = {x: self._C_semican[:, sl] for x, sl in self._space_slices.items()}
+        # V["cava"][i,u,a,v] = (ia|uv)
+        V = self.fock_builder.contract_auxiliary(
+            B["aa"].reshape(B["aa"].shape[0], -1), C["c"], C["v"]
+        )
+        V = V.reshape(self.nact, self.nact, self.ncore, self.nvirt)
+        ints["V"]["cava"] = V.transpose(2, 0, 3, 1).copy()
+        ints["B"] = None
+
+    def _choose_domains(self, eps, cumulants):
+        """Find candidate domains, and decide whether to use them."""
+        if self.ncore == 0 or self.nvirt == 0:
+            return
+        C_loc = self._C_semican[:, self.core] @ self._localize_core()
+        local = _LocalPT2(self, eps, cumulants, C_loc)
+        domains = local.candidates(self.pt2_pair_cutoff)
+        size = np.mean([len(d.partners) for d in domains])
+        self.uses_local_pt2 = self.local_pt2 is True or bool(size <= 0.5 * self.ncore)
+        logger.log_info1(
+            f"\nLNO-DSRG-MRPT3: domains of {size:.0f} of {self.ncore} core orbitals on "
+            f"average, DSRG-MRPT2 in {'the domains' if self.uses_local_pt2 else 'the full space'}"
+        )
+        if self.uses_local_pt2:
+            self._domains, self._C_loc = domains, C_loc
+
+    def _solve_domains(self, small=None):
+        """
+        The results of every domain, in order.
+
+        `small` has the amplitudes that enter the virtual densities of each target from
+        the blocks stored in full. If given, the domains are refined first.
+        """
+        local = _LocalPT2(self, self.ints["eps"], self.cumulants, self._C_loc)
+        self.fock_builder.prepare(fitted=False)
+
+        def solve(i):
+            domain = self._domains[i]
+            if small is None:
+                return local.solve(domain)
+            integrals = local.refine(
+                domain, small[i], self.pt2_pair_cutoff, self.pt2_virtual_cutoff
+            )
+            return local.solve(domain, *integrals)
+
+        return list(
+            _solve_in_parallel(
+                solve, range(self.ncore), lambda i: len(self._domains[i].partners)
+            )
+        )
+
+    def _compute_pt2_energy_large(self, form_hbar):
+        if not self.uses_local_pt2:
+            return super()._compute_pt2_energy_large(form_hbar)
+        results, self._domain_results = self._domain_results, None
+        if results is None:
+            results = self._solve_domains()
+        if form_hbar:
+            self.hbar1 += sum(r.hbar1 for r in results)
+        return sum(r.energy for r in results)
+
     def solve_dsrg(self, form_hbar=False):
         if self._spaces is None:
-            self._spaces = self._cluster_spaces()
+            if self.uses_local_pt2:
+                self._spaces = self._cluster_spaces_from_domains()
+            else:
+                self._spaces = self._cluster_spaces()
         self.E_pt2 = super().solve_dsrg(form_hbar)
         # the clusters transform their own integrals
         self.ints["B"] = None
@@ -243,7 +357,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         """Solve the clusters in parallel, and yield their results in order."""
         shared = _SharedData(self, self._densities)
         spaces = self._spaces
-        nworkers, blas_limits = _parallel_setup(len(spaces))
+        nworkers = _parallel_setup(len(spaces))[0]
         logger.log_info1(
             f"\nLNO-DSRG-MRPT3: {len(spaces)} clusters, {nworkers} at a time, core "
             f"cutoff {self.core_cutoff:.1e}, virtual cutoff {self.virtual_cutoff:.1e}, "
@@ -254,29 +368,19 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             f"{'target':>8} {'ncore':>6} {'nvirt':>6} {'naux':>6} {'E(PT2)':>18} "
             f"{'E(PT3 terms)':>18}"
         )
-        # Start the largest clusters first, so that none of them is left to run
-        # alone at the end.
-        by_cost = sorted(spaces, key=lambda c: c.cost(self.nact), reverse=True)
-        with blas_limits, ThreadPoolExecutor(nworkers) as pool:
-            futures = {
-                space.target: pool.submit(self._solve_cluster, shared, space, form_hbar)
-                for space in by_cost
-            }
-            try:
-                for space in spaces:
-                    result = futures[space.target].result()
-                    cluster = result[0]
-                    label = "active" if cluster.target is None else cluster.target
-                    logger.log_info1(
-                        f"{label:>8} {cluster.ncore:>6d} {cluster.nvirt:>6d} "
-                        f"{cluster.naux:>6d} "
-                        f"{cluster.e_pt2:>18.12f} {cluster.e_pt3:>18.12f}"
-                    )
-                    yield result
-            except BaseException:
-                # don't solve the remaining clusters before raising
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
+        for result in _solve_in_parallel(
+            lambda space: self._solve_cluster(shared, space, form_hbar),
+            spaces,
+            lambda space: space.cost(self.nact),
+        ):
+            cluster = result[0]
+            label = "active" if cluster.target is None else cluster.target
+            logger.log_info1(
+                f"{label:>8} {cluster.ncore:>6d} {cluster.nvirt:>6d} "
+                f"{cluster.naux:>6d} "
+                f"{cluster.e_pt2:>18.12f} {cluster.e_pt3:>18.12f}"
+            )
+            yield result
 
     def _localize_core(self):
         """The rotation from semicanonical to intrinsic bond core orbitals."""
@@ -314,6 +418,85 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             spaces.append(
                 _ClusterSpace(target, C_core @ W_core, ncore, C_virt @ W_virt, nvirt)
             )
+        return spaces
+
+    def _cluster_spaces_from_domains(self):
+        """
+        The orbitals of every cluster, the active one last, from the domains.
+
+        This also keeps the results of the domains for the DSRG-MRPT2 energy.
+        """
+        nc, nv = self.ncore, self.nvirt
+        S = self.system.ints_overlap()
+        C_virt = self._C_semican[:, self.virt]
+        F = self.ints["F"]
+        V = {blk: self.ints["V"][blk] for blk in self.dsrg_helper.hp_2_small_labels}
+        _, T2, _ = self._build_tamps(F, V)
+        U = self._C_semican[:, self.core].T @ S @ self._C_loc
+        T2 = {
+            blk: np.tensordot(U, T, axes=(0, 0)) if blk[0] == "c" else T
+            for blk, T in T2.items()
+        }
+        T_ccaa = np.tensordot(T2["ccaa"], U, axes=(1, 0)).reshape(nc, -1, nc)
+
+        # the stored blocks with a virtual index, as in _lno_densities
+        small = np.concatenate(
+            (
+                T2["caav"].transpose(0, 3, 1, 2).reshape(nc, nv, -1),
+                T2["cava"].transpose(0, 2, 1, 3).reshape(nc, nv, -1),
+            ),
+            axis=2,
+        )
+        results = self._domain_results = self._solve_domains(small)
+
+        spaces = []
+        D_active = np.zeros((nc, nc))
+        for k, (domain, result) in enumerate(zip(self._domains, results)):
+            partners = domain.partners
+            D_active[k, partners] = result.D_active_row
+
+            # core orbitals: the target, then the natural orbitals of its partners
+            X = T_ccaa[k][:, partners]
+            D = (result.D_core + 2.0 * X.T @ X)[1:, 1:]
+            W, ncore = _natural_orbitals(D, self.core_cutoff)
+            rest = np.setdiff1d(np.arange(nc), partners)
+            C_core = np.column_stack(
+                (
+                    self._C_loc[:, k],
+                    self._C_loc[:, partners[1:]] @ W,
+                    self._C_loc[:, rest],
+                )
+            )
+
+            X = C_virt.T @ S @ domain.C_virt
+            L = X.T @ small[k]
+            W, nvirt = _natural_orbitals(
+                result.D_virt + 2.0 * L @ L.T, self.virtual_cutoff
+            )
+            # A cluster needs a virtual orbital, even if none is above the cutoff.
+            nvirt = max(nvirt, 1)
+            X = X @ W
+            Q, R = np.linalg.qr(X, mode="complete")
+            Q[:, : X.shape[1]] *= np.sign(np.diag(R))
+            spaces.append(_ClusterSpace(k, C_core, ncore + 1, C_virt @ Q, nvirt))
+
+        # the cluster of the amplitudes without core indices
+        D_active = 0.5 * (D_active + D_active.T)
+        for blk in ("caaa", "caav", "cava"):
+            T = T2[blk].reshape(nc, -1)
+            D_active += 2.0 * T @ T.T
+        D_virt = np.zeros((nv, nv))
+        for blk, axes in (("aavv", (2, 3)), ("aaav", (3,))):
+            for axis in axes:
+                T = np.moveaxis(T2[blk], axis, 0).reshape(nv, -1)
+                D_virt += 2.0 * T @ T.T
+        W_core, ncore = _natural_orbitals(D_active, self.core_cutoff)
+        W_virt, nvirt = _natural_orbitals(D_virt, self.virtual_cutoff)
+        spaces.append(
+            _ClusterSpace(
+                None, self._C_loc @ W_core, ncore, C_virt @ W_virt, max(nvirt, 1)
+            )
+        )
         return spaces
 
     def _solve_cluster(self, shared, space, form_hbar):
@@ -436,6 +619,26 @@ def _parallel_setup(nclusters):
     if nworkers == 1:
         return 1, nullcontext()
     return nworkers, threadpool_limits(nthreads // nworkers, user_api="blas")
+
+
+def _solve_in_parallel(solve, items, cost):
+    """
+    Call `solve` for each item, and yield the results in order.
+
+    The items with the largest cost start first, so that none of them is left to run
+    alone at the end.
+    """
+    nworkers, blas_limits = _parallel_setup(len(items))
+    by_cost = sorted(range(len(items)), key=lambda i: cost(items[i]), reverse=True)
+    with blas_limits, ThreadPoolExecutor(nworkers) as pool:
+        futures = {i: pool.submit(solve, items[i]) for i in by_cost}
+        try:
+            for i in range(len(items)):
+                yield futures[i].result()
+        except BaseException:
+            # don't solve the remaining items before raising
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
 
 
 class _ClusterMRPT3(DSRG_MRPT3):

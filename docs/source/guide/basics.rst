@@ -122,3 +122,6 @@ Two options of ``System`` need less memory:
 - ``jk_mem_thres_mb`` sets a memory limit in MB. Above it, the integrals are recomputed whenever they are needed, which is slower.
 
 With ``df_screening_tol``, ``LNO_DSRG_MRPT3(fitting_cutoff=0.1)`` also fits the integrals of each cluster with the auxiliary functions of nearby atoms only.
+It also computes the DSRG-MRPT2 energy in domains around each localized core orbital when the domains are much smaller than the molecule.
+This is faster for extended molecules, such as chains of more than about 20 carbon atoms, and changes the energy by about 3 microhartree per carbon atom.
+Set ``local_pt2=False`` to turn it off, for example to compare energies along a reaction path on which the domains could change.
