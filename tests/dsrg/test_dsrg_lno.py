@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from forte2 import AVAS, CISolver, MCOptimizer, RHF, State, System
+from forte2 import AVAS, CI, CISolver, MCOptimizer, RHF, State, System
 from forte2.dsrg import DSRG_FNO, DSRG_MRPT2, DSRG_MRPT3, LNO_DSRG_MRPT3
 from forte2.dsrg import dsrg_lno
 from forte2.dsrg.dsrg_lno import _compress_auxiliary, _lno_densities, _reduce_pairs
@@ -410,11 +410,17 @@ def test_lno_reduced_ladder_without_relaxation():
     assert energies[1] == approx_abs(energies[0], 1e-7)
 
 
+def _distant_molecules(distance):
+    """CH2O, and a water molecule on either side."""
+    xyz = CH2O_XYZ.strip()
+    for x in (-distance, distance):
+        xyz += f"\nO {x} 0.000 0.000\nH {x} 0.757 0.587\nH {x} -0.757 0.587"
+    return xyz
+
+
 def _distant_molecules_reference(**system_options):
     """CH2O, with the active orbitals, and two water molecules 30 angstrom away."""
-    xyz = CH2O_XYZ.strip()
-    for x in (-30.0, 30.0):
-        xyz += f"\nO {x} 0.000 0.000\nH {x} 0.757 0.587\nH {x} -0.757 0.587"
+    xyz = _distant_molecules(30.0)
     system = System(
         xyz=xyz,
         basis_set="cc-pVDZ",
@@ -512,6 +518,69 @@ def test_lno_local_pt2_distant_molecules(monkeypatch):
     assert not lno.uses_local_pt2
 
 
+def test_lno_local_pt2_charge_transfer():
+    """
+    Domains with a core orbital that is spread over two distant water molecules, and
+    with an active orbital that is empty.
+
+    The highest occupied orbital of the two water molecules is a combination of both. It
+    is active, so its partner stays in the core and cannot be localized. The other active
+    orbital is the lowest unoccupied one of CH2O, between them.
+    """
+    system = System(
+        xyz=_distant_molecules(14.0),
+        basis_set="cc-pVDZ",
+        auxiliary_basis_set="cc-pVTZ-JKFIT",
+        minao_basis_set="cc-pvtz-minao",
+        df_screening_tol=1e-8,
+    )
+    rhf = RHF(charge=0, e_tol=1e-10)(system)
+    rhf.run()
+    C = rhf.C[0]
+    population = np.sum((C * (system.ints_overlap() @ C))[: system.nbf - 48], axis=0)
+    homo = max(i for i in range(18) if population[i] < 0.1)
+    lumo = min(i for i in range(18, system.nmo) if population[i] > 0.9)
+    ci_solver = CISolver(
+        State(nel=36, multiplicity=1, ms=0.0),
+        core_orbitals=[i for i in range(18) if i != homo],
+        active_orbitals=[homo, lumo],
+    )
+    ci = CI(ci_solver)(rhf)
+    results = []
+    for local_pt2 in ("auto", False):
+        lno = LNO_DSRG_MRPT3(
+            local_pt2=local_pt2, relax_reference="once", frozen_core_orbitals=4
+        )(ci)
+        lno.run()
+        assert lno.uses_local_pt2 == (local_pt2 == "auto")
+        results.append(lno)
+    lno, full = results
+    assert lno.E_pt2 == approx_abs(full.E_pt2, 1e-6)
+    assert lno.E == approx_abs(full.E, 1e-5)
+    assert lno.hbar.hbar1 == approx_abs(full.hbar.hbar1, 1e-5)
+
+
+@pytest.mark.parametrize("ladder_cutoff", [0.0, 1e-7])
+def test_lno_no_virtuals(ladder_cutoff):
+    """Without virtual orbitals, there are only semi-internal amplitudes."""
+    system = System(
+        xyz=CH2O_XYZ, basis_set="sto-3g", auxiliary_basis_set="cc-pVTZ-JKFIT"
+    )
+    rhf = RHF(charge=0, e_tol=1e-10)(system)
+    ci_solver = CISolver(
+        State(nel=16, multiplicity=1, ms=0.0),
+        core_orbitals=4,
+        active_orbitals=8,
+    )
+    ci = CI(ci_solver)(rhf)
+    pt3 = DSRG_MRPT3()(ci)
+    pt3.run()
+    lno = LNO_DSRG_MRPT3(**{**NO_CUTOFFS, "ladder_cutoff": ladder_cutoff})(ci)
+    lno.run()
+    assert lno.nvirt == 0
+    assert lno.E == approx(pt3.E)
+
+
 def test_lno_localization_is_unique(monkeypatch):
     """The lone pairs of water do not depend on where the localization starts."""
     mc = _distant_molecules_reference()
@@ -573,6 +642,9 @@ def test_lno_invalid_input():
         LNO_DSRG_MRPT3(pt2_pair_cutoff=-1e-7)
     with pytest.raises(ValueError, match="local_pt2"):
         LNO_DSRG_MRPT3(local_pt2="yes")
+    with pytest.raises(ValueError, match="local_pt2"):
+        LNO_DSRG_MRPT3(local_pt2=1)
+    assert LNO_DSRG_MRPT3(local_pt2=np.True_).local_pt2 is True
     with pytest.raises(ValueError, match="cumulant_approximation"):
         LNO_DSRG_MRPT3(cumulant_approximation="3-qdsrg")
     with pytest.raises(ValueError, match="1-RDM"):

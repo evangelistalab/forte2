@@ -77,13 +77,13 @@ class System:
     jk_mem_thres_mb : float | None, optional, default=None
         If set, the Fock builder will have a memory footprint smaller than the threshold.
         If None, the the in-core Fock builder algorithm will be used with no special memory limit.
+    integral_backend : str, optional, default="auto"
+        The integral backend to use. Options are "auto", "libint2", and "libcint".
     df_screening_tol : float | None, optional, default=None
         If set, store the three-center integrals of significant pairs of basis functions only.
         A pair of shells is kept if any of its products has sqrt((mn|mn)) of at least this value (1e-6 is a good choice).
         This saves memory and time for molecules with more than about ten heavy atoms.
         Requires an auxiliary basis, and excludes `jk_mem_thres_mb`.
-    integral_backend : str, optional, default="auto"
-        The integral backend to use. Options are "auto", "libint2", and "libcint".
 
     Attributes
     ----------
@@ -144,8 +144,8 @@ class System:
     symmetry_tol: float = 1e-4
     use_gaussian_charges: bool = False
     jk_mem_thres_mb: float | None = None
-    df_screening_tol: float | None = None
     integral_backend: Literal["auto", "libint2", "libcint"] = "auto"
+    df_screening_tol: float | None = None
 
     ### Non-init attributes
     atoms: list[list[float, list[float, float, float]]] = field(

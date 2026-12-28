@@ -16,6 +16,8 @@ _DOMAIN_RADIUS = 3.0 * ANGSTROM_TO_BOHR
 _DIPOLE_DISTANCE = 4.0 * ANGSTROM_TO_BOHR
 # Pairs with a dipole energy of at least this fraction of the cutoff are candidates.
 _DIPOLE_MARGIN = 0.1
+# Atoms with at least this population of an orbital carry it.
+_CARRIER_POPULATION = 0.02
 
 
 @dataclass
@@ -113,82 +115,109 @@ class _LocalPT2:
     def candidates(self, cutoff):
         """The domains to consider, one per target, without virtual orbitals."""
         nc = self.C_loc.shape[1]
-        positions = np.asarray(self.system.atomic_positions)
-        dipoles = integrals.emultipole1(self.system)[1:]
-        centers = np.array(
-            [np.einsum("mi,mn,ni->i", self.C_loc, m, self.C_loc) for m in dipoles]
-        ).T
-        distances = np.linalg.norm(centers[:, None] - positions[None], axis=2)
-        near = distances < np.maximum(
-            _DOMAIN_RADIUS, distances.min(axis=1, keepdims=True) + 1e-6
-        )
-        # the atoms that carry the active orbitals
-        weights = np.sum(self.C_actv * (self.S @ self.C_actv), axis=1)
-        populations = np.array([weights[i:j].sum() for i, j in self._ao_ranges()])
-        near_active = np.zeros(len(positions), dtype=bool)
-        if self.C_actv.shape[1] > 0:
-            carriers = populations > 0.05
-            carriers[np.argmax(populations)] = True
-            near_active = np.any(
-                np.linalg.norm(positions[:, None] - positions[carriers], axis=2)
-                < _DOMAIN_RADIUS,
-                axis=1,
-            )
+        natoms = self.system.natoms
         if cutoff == 0:
-            everything = np.arange(len(positions))
             order = [np.r_[i, np.delete(np.arange(nc), i)] for i in range(nc)]
-            return [_Domain(partners, True, everything) for partners in order]
+            return [_Domain(partners, True, np.arange(natoms)) for partners in order]
 
-        # transition dipoles to the virtual orbitals of each domain
-        orbitals = []
-        for i in range(nc):
-            C, e = self._virtual_domain(near[i])
-            t = np.array([self.C_loc[:, i] @ m @ C for m in dipoles]).T
-            orbitals.append((t, self.F_loc[i, i] - e))
+        dipoles = integrals.emultipole1(self.system)[1:]
+        core = [self._sites(self.C_loc[:, [i]], dipoles) for i in range(nc)]
+        transitions = [
+            self._transition_dipoles(self.C_loc[:, i], self.F_loc[i, i], near, dipoles)
+            for i, (_, near) in enumerate(core)
+        ]
         active = []
         if self.C_actv.shape[1] > 0:
-            C, e = self._virtual_domain(near_active)
-            occupations = np.diag(self.gamma1) / 2
-            for u, n in enumerate(occupations):
-                t = np.array([self.C_actv[:, u] @ m @ C for m in dipoles]).T
-                active.append((np.sqrt(max(n, 0.0)) * t, self.eps["a"][u] - e))
+            # The occupations of the active orbitals do not enter: an empty or a doubly
+            # occupied one still contributes to the effective Hamiltonian.
+            active_sites, near_active = self._sites(self.C_actv, dipoles)
+            active = [
+                self._transition_dipoles(C, e, near_active, dipoles)
+                for C, e in zip(self.C_actv.T, self.eps["a"])
+            ]
+
+        threshold = _DIPOLE_MARGIN * cutoff
+
+        def interaction(first, second, sites1, sites2):
+            """The dipole energy at the shortest distance, and whether it matters."""
+            r = sites2[None] - sites1[:, None]
+            r = r.reshape(-1, 3)[np.argmin(np.linalg.norm(r, axis=2))]
+            if np.linalg.norm(r) < _DIPOLE_DISTANCE:
+                return 0.0, True
+            e = sum(self._dipole_energy(first, x, r) for x in second)
+            return e, abs(e) >= threshold
 
         energies = np.zeros((nc, nc))
-        close = np.eye(nc, dtype=bool)
+        keep = np.eye(nc, dtype=bool)
         for i in range(nc):
             for j in range(i):
-                r = centers[j] - centers[i]
-                energies[i, j] = self._dipole_energy(orbitals[i], orbitals[j], r)
-                close[i, j] = np.linalg.norm(r) < _DIPOLE_DISTANCE
+                energies[i, j], keep[i, j] = interaction(
+                    transitions[i], [transitions[j]], core[i][0], core[j][0]
+                )
         energies += energies.T
-        close |= close.T
+        keep |= keep.T
 
         domains = []
-        threshold = _DIPOLE_MARGIN * cutoff
         for i in range(nc):
-            keep = close[i] | (np.abs(energies[i]) >= threshold)
-            partners = np.flatnonzero(keep)
+            partners = np.flatnonzero(keep[i])
             partners = np.r_[i, partners[partners != i]]
-            with_active = False
-            if active:
-                # the shortest distance to the active orbitals bounds the energy
-                r = positions[carriers] - centers[i]
-                r = r[np.argmin(np.linalg.norm(r, axis=1))]
-                e = sum(self._dipole_energy(orbitals[i], u, r) for u in active)
-                with_active = np.linalg.norm(r) < _DIPOLE_DISTANCE
-                with_active = bool(with_active or 2 * abs(e) >= threshold)
-            atoms = np.any(near[partners], axis=0)
+            atoms = np.any([core[j][1] for j in partners], axis=0)
+            with_active = bool(active) and bool(
+                interaction(transitions[i], active, core[i][0], active_sites)[1]
+            )
             if with_active:
-                atoms |= near_active
+                atoms = atoms | near_active
             domains.append(
                 _Domain(
                     partners,
                     with_active,
                     np.flatnonzero(atoms),
-                    correction=float(np.sum(energies[i, ~keep])),
+                    correction=float(np.sum(energies[i, ~keep[i]])),
                 )
             )
         return domains
+
+    def _sites(self, C, dipoles):
+        """
+        The positions of a set of orbitals, and the atoms near them.
+
+        A localized orbital has one position, its center. An orbital that extends beyond
+        the atoms around its center has those of all atoms that carry it, and so does a
+        set of several orbitals.
+
+        Returns
+        -------
+        sites : NDArray
+            The positions, shape (n, 3).
+        near : NDArray
+            Whether each atom is near.
+        """
+        positions = np.asarray(self.system.atomic_positions)
+
+        def is_near(sites):
+            r = np.linalg.norm(positions[:, None] - sites[None], axis=2)
+            near = np.any(r < _DOMAIN_RADIUS, axis=1)
+            near[np.argmin(r, axis=0)] = True
+            return near
+
+        weights = C * (self.S @ C)
+        populations = np.array([weights[i:j].sum(axis=0) for i, j in self._ao_ranges()])
+        carriers = np.any(np.abs(populations) > _CARRIER_POPULATION, axis=1)
+        if C.shape[1] == 1:
+            center = np.array([[C[:, 0] @ m @ C[:, 0] for m in dipoles]])
+            near = is_near(center)
+            if np.all(near[carriers]):
+                return center, near
+        carriers[np.argmax(np.abs(populations), axis=0)] = True
+        return positions[carriers], is_near(positions[carriers])
+
+    def _transition_dipoles(self, C, energy, near, dipoles):
+        """
+        The dipoles from an orbital to the virtual orbitals of the atoms near it, and the
+        energies of these transitions.
+        """
+        C_virt, e_v = self._virtual_domain(near)
+        return np.array([C @ m @ C_virt for m in dipoles]).T, energy - e_v
 
     def _ao_ranges(self):
         return np.array(self.system.basis.center_first_and_last)
@@ -197,8 +226,6 @@ class _LocalPT2:
         """The pair energy of two sets of transition dipoles at a distance r."""
         (t1, e1), (t2, e2) = first, second
         n = np.linalg.norm(r)
-        if n < 1e-6:
-            return -np.inf
         V = (t1 @ t2.T - 3.0 * np.outer(t1 @ r, t2 @ r) / n**2) / n**3
         f, g = _amplitude_factors(e1[:, None] + e2, self.s)
         return 2.0 * np.sum(V**2 * f * g)
@@ -263,12 +290,11 @@ class _LocalPT2:
             mask[domain.atoms] = True
             C, e = self._virtual_domain(mask)
         B = self._integrals(domain, C)
-        pairs, active, D = self._estimate(domain, B, e)
-        total = np.sum(pairs) + active
+        total, size, active_size, D = self._estimate(domain, B, e)
 
-        keep = np.abs(pairs) >= cutoff
+        keep = size >= cutoff
         keep[0] = True
-        domain.with_active &= bool(cutoff == 0 or abs(active) >= cutoff)
+        domain.with_active &= bool(active_size >= cutoff)
         if virtual_cutoff > 0:
             L = (C.T @ self.S @ self.C_virt) @ small
             occ, W = np.linalg.eigh(D(keep, domain.with_active) + 2.0 * L @ L.T)
@@ -282,17 +308,30 @@ class _LocalPT2:
 
         domain.partners = domain.partners[keep]
         B = (B[0][keep], B[1][keep], B[2])
-        pairs, active, _ = self._estimate(domain, B, e)
         domain.C_virt = C
-        domain.correction += total - np.sum(pairs) - active
+        domain.correction += total - self._estimate(domain, B, e)[0]
         return B, e
 
     def _estimate(self, domain, B, e_v):
         """
         Energies with the diagonal elements of the Fock matrix in the core orbitals.
 
-        Returns the energy of the target with each partner and with the active orbitals,
-        and a function that gives the virtual density of selected amplitudes.
+        Returns
+        -------
+        energy : float
+            The energy of the target.
+        size : NDArray
+            The size of the energy with each partner.
+        active_size : float
+            The size of the energy of all amplitudes with an active index.
+        virtual_density : callable
+            Gives the virtual density of selected amplitudes.
+
+        Notes
+        -----
+        The sizes are upper bounds that do not depend on the occupations of the active
+        orbitals. Amplitudes that do not contribute to the energy because an active
+        orbital is empty or doubly occupied still enter the effective Hamiltonian.
         """
         B_ca, B_cv, B_av = B
         f = np.diag(self.F_loc)[domain.partners]
@@ -302,11 +341,14 @@ class _LocalPT2:
         def density(T):
             return 2.0 * (T @ T.T + T.T @ T)
 
-        pairs, D_pairs, D_pairs_active = np.zeros(len(f)), [], []
+        energy, size, active_size = 0.0, np.zeros(len(f)), 0.0
+        D_pairs, D_pairs_active = [], []
         for j in range(len(f)):
             V = B_cv[0] @ B_cv[j].T
             t, r = _amplitude_factors(f[0] + f[j] - e_v[:, None] - e_v, self.s)
-            pairs[j] = np.sum(V * r * t * (2.0 * V - V.T))
+            e = np.sum(V * r * t * (2.0 * V - V.T))
+            energy += e
+            size[j] = abs(e)
             D_pairs.append(density(V * t))
             if domain.with_active:
                 # [u,a] of (iu|ja) and (ju|ia)
@@ -314,7 +356,10 @@ class _LocalPT2:
                 t, r = _amplitude_factors(f[0] + f[j] - e_a[:, None] - e_v, self.s)
                 X = (V1 * r) @ (t * (2.0 * V1 - V2)).T
                 X += (V2 * r) @ (t * (2.0 * V2 - V1)).T
-                pairs[j] += 0.5 * np.sum(X * self.eta1)
+                energy += 0.5 * np.sum(X * self.eta1)
+                e = np.sum(np.abs(np.diag(X)))  # eta1 is at most 2
+                size[j] = max(size[j], e)
+                active_size += e
                 T = np.vstack((V1 * t, V2 * t))
                 D_pairs_active.append(2.0 * T.T @ T)
 
@@ -325,9 +370,12 @@ class _LocalPT2:
             H.append(V * r)
             S.append(t * (2.0 * V - V.T))
             D_active += density(V * t)
-        active = sum(
-            self.gamma1[u, v] * np.vdot(H[u], S[v]) for u in actives for v in actives
-        )
+        for u in actives:
+            for v in actives:
+                X = np.vdot(H[u], S[v])
+                energy += self.gamma1[u, v] * X
+                if u == v:
+                    active_size += 2.0 * abs(X)  # gamma1 is at most 2
 
         def virtual_density(keep, with_active):
             D = sum(D_pairs[j] for j in np.flatnonzero(keep))
@@ -335,7 +383,7 @@ class _LocalPT2:
                 D = D + sum(D_pairs_active[j] for j in np.flatnonzero(keep)) + D_active
             return D
 
-        return pairs, active, virtual_density
+        return energy, size, active_size, virtual_density
 
     # Energies
 

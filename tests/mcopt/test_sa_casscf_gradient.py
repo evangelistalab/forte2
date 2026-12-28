@@ -3,6 +3,7 @@ import pytest
 
 from forte2 import CISolver, MCOptimizer, RHF, State, System, X2CParams
 from forte2.gradients import finite_difference
+from forte2.jkbuilder import FockBuilderOTF, FockBuilderScreened
 from forte2.mcopt.mc_optimizer_grad import (
     _backtransform_df_hole_response,
     _build_sa_casscf_relaxed_one_body_density,
@@ -24,12 +25,13 @@ from forte2.mcopt.orbital_optimizer import OrbOptimizer
 from tests.gradient_test_utils import xyz_string
 
 
-def _sa_casscf(symbols, coordinates):
+def _sa_casscf(symbols, coordinates, **system_options):
     system = System(
         xyz=xyz_string(symbols, coordinates),
         basis_set="sto-3g",
         auxiliary_basis_set="def2-universal-JKFIT",
         unit="bohr",
+        **system_options,
     )
     rhf = RHF(charge=0, e_tol=1.0e-12, d_tol=1.0e-10, maxiter=100)(system)
     ci_solver = CISolver(
@@ -347,6 +349,22 @@ def test_sa_casscf_gradient_lih_finite_difference():
         with pytest.raises(error, match=message) as response_error:
             solve_state_specific_response(mc, invalid_root)
         assert str(gradient_error.value) == str(response_error.value)
+
+
+@pytest.mark.parametrize(
+    "options, builder",
+    [
+        ({"df_screening_tol": 0.0}, FockBuilderScreened),
+        ({"jk_mem_thres_mb": 0.05}, FockBuilderOTF),
+    ],
+)
+def test_sa_casscf_gradient_fock_builders(options, builder):
+    """The gradient does not depend on how the integrals are stored."""
+    symbols, coordinates = ["Li", "H"], [[0, 0, 0], [0, 0, 3.0]]
+    expected = _sa_casscf(symbols, coordinates).gradient(root=1)
+    mc = _sa_casscf(symbols, coordinates, **options)
+    assert isinstance(mc.system.fock_builder, builder)
+    assert mc.gradient(root=1) == pytest.approx(expected, abs=1e-7)
 
 
 def test_sa_casscf_gradient_mixed_spin_lih_finite_difference():

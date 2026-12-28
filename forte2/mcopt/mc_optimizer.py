@@ -321,6 +321,9 @@ class MCOptimizerBase(ActiveSpaceDriver, Method):
             self.orb_opt.get_active_space_ints(),
         )
 
+        # the largest intermediate, which is not needed after the last gradient
+        self.orb_opt.B_ga = None
+
         self.ci_solver.run()
         self.E_ci = np.array(self.ci_solver.E)
         self.E_avg = self.ci_solver.compute_average_energy()

@@ -59,8 +59,9 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
     Local natural orbital (LNO) DSRG-MRPT3.
 
     The DSRG energy and active-space effective Hamiltonian are linear in the
-    amplitudes of the outermost commutator, so each splits exactly into one term per localized core orbital, plus one of the
-    amplitudes without core indices. Each term is computed by the canonical
+    amplitudes of the outermost commutator, so each splits exactly into one term per
+    localized core orbital, plus one of the amplitudes without core indices. Each term
+    is computed by the canonical
     DSRG-MRPT3 code in a cluster: the active orbitals, the target core orbital,
     and the natural orbitals that couple to it most strongly. The energy is
 
@@ -206,10 +207,15 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
                 raise ValueError(
                     f"{name} must be non-negative, got {getattr(self, name)}."
                 )
-        if self.local_pt2 not in ("auto", True, False):
+        # numpy booleans are fine, but numbers are not
+        if self.local_pt2 != "auto" and not isinstance(
+            self.local_pt2, (bool, np.bool_)
+        ):
             raise ValueError(
                 f'local_pt2 must be "auto", True, or False, got {self.local_pt2!r}.'
             )
+        if self.local_pt2 != "auto":
+            self.local_pt2 = bool(self.local_pt2)
         if self.do_compute_1rdm_vv:
             raise ValueError("LNO_DSRG_MRPT3 does not compute a 1-RDM.")
 
@@ -416,7 +422,9 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
                 W_core = np.column_stack((u, Q @ W))
                 ncore += 1
             spaces.append(
-                _ClusterSpace(target, C_core @ W_core, ncore, C_virt @ W_virt, nvirt)
+                _ClusterSpace(
+                    target, C_core @ W_core[:, :ncore], C_virt @ W_virt[:, :nvirt]
+                )
             )
         return spaces
 
@@ -459,13 +467,8 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             X = T_ccaa[k][:, partners]
             D = (result.D_core + 2.0 * X.T @ X)[1:, 1:]
             W, ncore = _natural_orbitals(D, self.core_cutoff)
-            rest = np.setdiff1d(np.arange(nc), partners)
             C_core = np.column_stack(
-                (
-                    self._C_loc[:, k],
-                    self._C_loc[:, partners[1:]] @ W,
-                    self._C_loc[:, rest],
-                )
+                (self._C_loc[:, k], self._C_loc[:, partners[1:]] @ W[:, :ncore])
             )
 
             X = C_virt.T @ S @ domain.C_virt
@@ -475,10 +478,7 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
             )
             # A cluster needs a virtual orbital, even if none is above the cutoff.
             nvirt = max(nvirt, 1)
-            X = X @ W
-            Q, R = np.linalg.qr(X, mode="complete")
-            Q[:, : X.shape[1]] *= np.sign(np.diag(R))
-            spaces.append(_ClusterSpace(k, C_core, ncore + 1, C_virt @ Q, nvirt))
+            spaces.append(_ClusterSpace(k, C_core, domain.C_virt @ W[:, :nvirt]))
 
         # the cluster of the amplitudes without core indices
         D_active = 0.5 * (D_active + D_active.T)
@@ -494,7 +494,9 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         W_virt, nvirt = _natural_orbitals(D_virt, self.virtual_cutoff)
         spaces.append(
             _ClusterSpace(
-                None, self._C_loc @ W_core, ncore, C_virt @ W_virt, max(nvirt, 1)
+                None,
+                self._C_loc @ W_core[:, :ncore],
+                C_virt @ W_virt[:, : max(nvirt, 1)],
             )
         )
         return spaces
@@ -509,8 +511,14 @@ class LNO_DSRG_MRPT3(DSRG_MRPT2):
         # the retained orbitals come first in both spaces
         ms = self.mo_space
         contig = self.mos.permute(ms.orig_to_contig)
-        contig.C[0][:, ms.core] = space.C_core
-        contig.C[0][:, ms.virt] = space.C_virt
+        for C_kept, sl, contig_sl in (
+            (space.C_core, self.core, ms.core),
+            (space.C_virt, self.virt, ms.virt),
+        ):
+            C = self._C_semican[:, sl]
+            Q = np.linalg.qr(C.T @ shared.S @ C_kept, mode="complete")[0]
+            rest = C @ Q[:, C_kept.shape[1] :]
+            contig.C[0][:, contig_sl] = np.hstack((C_kept, rest))
         orig = np.asarray(ms.orig_to_contig)
         mo_space = ms.update_frozen_orbitals(
             frozen_core_orbitals=sorted(
@@ -557,16 +565,20 @@ class _ClusterSpace:
     """
     The orbitals of a cluster.
 
-    C_core and C_virt hold all correlated core and virtual orbitals, of which the
-    cluster retains the first ncore and nvirt. The target, if any, is the first
-    core orbital.
+    The target, if any, is the first core orbital.
     """
 
     target: int | None
     C_core: NDArray
-    ncore: int
     C_virt: NDArray
-    nvirt: int
+
+    @property
+    def ncore(self):
+        return self.C_core.shape[1]
+
+    @property
+    def nvirt(self):
+        return self.C_virt.shape[1]
 
     def cost(self, nact):
         """The scaling of the particle-particle ladder, up to a constant."""
@@ -658,7 +670,7 @@ class _ClusterMRPT3(DSRG_MRPT3):
         # The ladder also contributes to the energy of the third stage, through the
         # intermediate that this stage builds. All of it is added here.
         E = 0.0
-        if self.C_target is not None and self.ladder_cutoff > 0:
+        if self.C_target is not None and self.nvirt > 0 and self.ladder_cutoff > 0:
             self.dsrg_helper.ccvv_ladder = False
             E = self._ccvv_ladder_energy()
         return E + super()._compute_energy_pt3_2(form_hbar)
@@ -845,11 +857,11 @@ def _reduce_pairs(W, T, cutoff):
     def root(X):
         """R with R R^T = X X^T"""
         s2, U = np.linalg.eigh(X @ X.T)
-        keep = s2 > max(s2[-1], 0.0) * 1e-15
+        keep = s2 > np.max(s2, initial=0.0) * 1e-15
         return U[:, keep] * np.sqrt(s2[keep])
 
     shape = W.shape[1:]
-    W, T = W.reshape(len(W), -1), T.reshape(len(T), -1)
+    W, T = (X.reshape(len(X), shape[0] * shape[1]) for X in (W, T))
     R_W, R_T = root(W), root(T)
     if R_W.shape[1] == 0 or R_T.shape[1] == 0:
         return np.zeros((0, *shape)), np.zeros((0, *shape))
@@ -916,7 +928,8 @@ def _lno_densities(pt2, T2, U):
 
     def add_outer(D, L, axis):
         """D[i,p,q] += 2 sum_r L[i,p,r] L[i,q,r], with p on `axis` of L"""
-        L = np.moveaxis(L, axis, 1).reshape(L.shape[0], L.shape[axis], -1)
+        L = np.moveaxis(L, axis, 1)
+        L = L.reshape(*L.shape[:2], np.prod(L.shape[2:], dtype=int))
         D += 2.0 * L @ L.transpose(0, 2, 1)
 
     # The slice index has to come last for `amplitudes`, so its denominator is

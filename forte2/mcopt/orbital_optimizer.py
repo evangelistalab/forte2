@@ -30,6 +30,7 @@ class OrbOptimizer:
         self.nrot = self.nrr.sum()
         self.e_nuc = e_nuc
         self.compute_active_hessian = compute_active_hessian
+        self.B_ga = None
 
         # the skew-hermitian rotation matrix, C_current = C_0 @ exp(R)
         self.R = np.zeros(self.nrot, dtype=float)
@@ -164,6 +165,10 @@ class OrbOptimizer:
 
     def _compute_Fact(self):
         # [eq (13)]
+        if self.B_ga is None:
+            Fact_ao = self.fock_builder.build_active_fock(self.Cact, self.g1)
+            self.Fact = self._transform_ao_operator(Fact_ao, self.Cgen)
+            return
         D = np.einsum("mu,uv,nv->mn", self.Cact, self.g1, self.Cact, optimize=True)
         J = self.fock_builder.build_J([D])[0]
         self.Fact = self._transform_ao_operator(J, self.Cgen)

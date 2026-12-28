@@ -42,13 +42,7 @@ def _build_coupled_response_intermediates(orb_opt):
 
 def _transform_df_block(orb_opt, left, right):
     r"""Return :math:`B^P_{ab}=\sum_{\mu\nu}L_{\mu a}B^P_{\mu\nu}R_{\nu b}`."""
-    return np.einsum(
-        "Pmn,mp,nq->Ppq",
-        orb_opt.fock_builder.B_Pmn,
-        left,
-        right,
-        optimize=True,
-    )
+    return orb_opt.fock_builder.B_tensor_gen_block(left, right)
 
 
 def _build_transition_fock_response(
@@ -78,16 +72,16 @@ def _build_transition_fock_response(
     density_response = left @ right.T + right @ left.T
     J_response = orb_opt.fock_builder.build_J([density_response])[0]
 
-    if orb_opt.fock_builder.store_B_nPm:
+    if getattr(orb_opt.fock_builder, "store_B_nPm", False):
         left_half = orb_opt.fock_builder.B_nPm @ left
         right_half = orb_opt.fock_builder.B_nPm @ right
         K_lr = np.tensordot(left_half, right_half, axes=([1, 2], [1, 2]))
+        K_response = K_lr + K_lr.T
     else:
-        B = orb_opt.fock_builder.B_Pmn
-        left_half = np.einsum("Pms,si->Pmi", B, left, optimize=True)
-        right_half = np.einsum("Pms,si->Pmi", B, right, optimize=True)
-        K_lr = np.einsum("Pmi,Pni->mn", left_half, right_half, optimize=True)
-    K_response = K_lr + K_lr.T
+        # L R^T + R L^T = [(L + R) (L + R)^T - (L - R) (L - R)^T] / 2, which needs only
+        # what every Fock builder provides
+        K_plus, K_minus = orb_opt.fock_builder.build_K([left + right, left - right])
+        K_response = 0.5 * (K_plus - K_minus)
     return coulomb_factor * J_response - exchange_factor * K_response
 
 
