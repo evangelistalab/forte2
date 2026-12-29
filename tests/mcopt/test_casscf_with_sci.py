@@ -2,11 +2,10 @@ import logging
 
 import pytest
 
-from forte2 import MCOptimizer, State, System
+from forte2 import MCOptimizer, State, System, SelectedCIParams, DavidsonLiuParams
 from forte2.scf import RHF
 from forte2.sci import SelectedCISolver
 from forte2.helpers.comparisons import approx
-from forte2.base_classes.params import SelectedCIParams, DavidsonLiuParams
 
 # Here we test two cases:
 # 1. A tight threshold for the SCI solver. In this case, the final orbital

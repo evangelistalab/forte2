@@ -21,7 +21,7 @@ from forte2.helpers import (
     print_metric_info,
 )
 from forte2.x2c import X2CHelper
-from forte2.base_classes.params import X2CParams
+from forte2.params import X2CParams
 from forte2.jkbuilder import FockBuilder, FockBuilderOTF
 from .build_basis import build_basis, build_basis_from_dict
 from forte2.symmetry.symmetry_basis import SymmetryBasis
@@ -160,7 +160,7 @@ class System:
         self._common_init()
 
     def _sanity_check(self):
-        _valid_units = get_args(self.__annotations__["unit"])
+        _valid_units = get_args(type(self).__annotations__["unit"])
         if self.unit not in _valid_units:
             raise ValueError(
                 f"System.unit must be one of {_valid_units}, but got {self.unit}"
@@ -179,7 +179,7 @@ class System:
             raise ValueError(
                 f"x2c must be an X2CParams instance or None, but got {type(self.x2c)}."
             )
-        _valid_backends = get_args(self.__annotations__["integral_backend"])
+        _valid_backends = get_args(type(self).__annotations__["integral_backend"])
         if self.integral_backend not in _valid_backends:
             raise ValueError(
                 f"Invalid integral_backend: {self.integral_backend}. Must be one of {_valid_backends}."

@@ -1,8 +1,7 @@
 import pytest
 
-from forte2 import AVAS, CI, CISolver, RHF, ROHF, State, System
+from forte2 import AVAS, CI, CISolver, RHF, ROHF, State, System, CIParams
 from forte2.helpers.comparisons import approx
-from forte2.base_classes import CIParams
 
 ci_params = CIParams(ci_algorithm="exact")
 

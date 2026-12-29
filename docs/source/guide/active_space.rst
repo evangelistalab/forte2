@@ -35,7 +35,7 @@ Both drivers accept any solver.
 Run a CASCI calculation
 -----------------------
 
-To solve the CI problem in the Hartree-Fock orbitals, pass a solver to ``CI`` and attach it to the
+To solve the CI problem in the Hartree-Fock basis, pass a solver to ``CI`` and attach it to the
 Hartree-Fock calculation::
 
     import forte2
@@ -230,9 +230,13 @@ don't appear. The characters are:
 ``0``
     Empty.
 
-In the two-component solvers, each character is a spinor, so a determinant contains only ``a`` and
-``0``. For example, ``Determinant("aaaaaaaa0000")`` puts eight electrons in the first eight of
-twelve spinors.
+Both two-component solvers take ``SpinorDeterminant``. Each character specifies the occupation
+of one spinor, with ``1`` for occupied and ``0`` for empty. This example puts eight electrons
+in the first eight of twelve active spinors::
+
+    from forte2.lib.det import SpinorDeterminant
+
+    guess = SpinorDeterminant("111111110000")
 
 Initial guesses
 ---------------
@@ -267,9 +271,9 @@ candidates, and the solver ranks and narrows them as in steps 1 to 3. In non-rel
 determinant brings in every CSF of its configuration, so a single open-shell determinant is enough
 to describe a spin-coupled state.
 
-To keep basis functions that the narrowing would drop, pass them as ``pinned_guess_dets``. Pinned
-determinants always join the guess space, on top of the narrowed candidates, and you can pin
-determinants with or without a ``guess_dets``::
+To keep basis functions that the narrowing would drop, pass them as ``pinned_guess_dets``. The
+solver removes duplicates and pinned determinants before ranking the candidates, then adds
+the pins to the guess space. You can pin determinants with or without ``guess_dets``::
 
     ci_solver = forte2.CISolver(
         states=forte2.State(nel=10, multiplicity=1, ms=0.0),
@@ -357,6 +361,10 @@ The guess options work as in CI, with two differences:
 - The solver starts from ``nroot`` vectors, not ``guess_per_root * nroot``. With
   ``ci_vector_guess``, the determinants of the guesses make up the initial space.
 
+Non-relativistic selected CI keeps automatic candidates in the requested irrep and rejects
+explicit guesses or pins in other irreps. If the guess space spans too few states after
+symmetry selection and any spin projection, widen the guess windows or supply more determinants.
+
 With a GAS active space, the selection and the perturbative correction include only the
 determinants within the occupation limits of the state, so selected CI converges to GASCI. The
 guess determinants must satisfy the limits, and the automatic guess keeps only the candidates that
@@ -397,7 +405,7 @@ After ``run``, both drivers hold the energies of the roots in ``E_ci`` and their
 use. The solver provides the wavefunctions:
 
 - ``ci_solver.get_top_determinants(n)`` returns the ``n`` largest determinants of each root, as
-  ``(Determinant, coefficient)`` pairs.
+  ``(determinant, coefficient)`` pairs. The determinant is a ``SpinorDeterminant`` for two-component solvers.
 - The drivers' ``make_rdm`` and ``make_cumulant`` methods return reduced density matrices and
   cumulants. See :doc:`rdms`.
 

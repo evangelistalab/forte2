@@ -129,6 +129,10 @@ class CIStrings {
     /// @return the list of determinants
     std::vector<Determinant> make_determinants() const;
 
+    /// @return the list of determinants, with alpha orbital p read as spinor p
+    /// @throws std::runtime_error if nb != 0
+    std::vector<SpinorDeterminant> make_spinor_determinants() const;
+
     const VOListElement& get_alpha_vo_list(int class_I, int class_J) const;
     const VOListElement& get_beta_vo_list(int class_I, int class_J) const;
 
@@ -176,12 +180,12 @@ class CIStrings {
     size_t na_;
     /// The number of beta electrons
     size_t nb_;
+    /// The number of irreps: the smallest power of two above every orbital and target irrep
+    int nirrep_;
     /// The symmetry of the state
     const int symmetry_;
     /// The symmetry of the orbitals
     const std::vector<std::vector<int>> orbital_symmetry_;
-    /// The number of irreps
-    size_t nirrep_;
     /// The total number of correlated molecular orbitals
     size_t norb_;
     /// The symmetry of the correlated molecular orbitals

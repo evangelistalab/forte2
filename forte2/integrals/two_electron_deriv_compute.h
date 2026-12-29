@@ -7,11 +7,10 @@
 #include <string>
 #include <vector>
 
-#include <libint2.hpp>
-
 #include "helpers/ndarray.h"
 #include "helpers/parallel.h"
 #include "integrals/basis.h"
+#include "integrals/libint_utils.h"
 #include "integrals/deriv_utils.h"
 
 namespace forte2 {
@@ -77,7 +76,7 @@ template <libint2::Operator Op, typename Weights>
                                 std::array<std::size_t, 3>{nb1_slice, nb2_slice, nb3_slice}, "W3",
                                 "compute_two_electron_3c_deriv_by_shell");
 
-    libint2::initialize();
+    ensure_libint_initialized();
 
     const auto max_nprim = std::max({basis1.max_nprim(), basis2.max_nprim(), basis3.max_nprim()});
     const auto max_l = std::max({basis1.max_l(), basis2.max_l(), basis3.max_l()});
@@ -99,9 +98,11 @@ template <libint2::Operator Op, typename Weights>
     // Atomic counter to assign a local gradient to each thread without overlap
     std::atomic<std::size_t> next_chunk{0};
 
+    const auto engine_prototype =
+        make_engine_prototype<Op>(max_nprim, max_l, 1, libint2::BraKet::xs_xx);
+
     auto kernel = [&](std::size_t s1_chunk_begin, std::size_t s1_chunk_end) {
-        libint2::Engine engine(Op, max_nprim, max_l, 1);
-        engine.set(libint2::BraKet::xs_xx);
+        libint2::Engine engine(engine_prototype);
         const auto& results = engine.results();
 
         const std::size_t chunk_idx = next_chunk.fetch_add(1);
@@ -160,7 +161,6 @@ template <libint2::Operator Op, typename Weights>
         }
     }
 
-    libint2::finalize();
     return grad;
 }
 
@@ -197,7 +197,7 @@ template <libint2::Operator Op>
     throw std::runtime_error(
         "Three-center second derivatives are not available in this Libint2 build.");
 #else
-    libint2::initialize();
+    ensure_libint_initialized();
 
     const auto max_nprim = std::max({basis1.max_nprim(), basis2.max_nprim(), basis3.max_nprim()});
     const auto max_l = std::max({basis1.max_l(), basis2.max_l(), basis3.max_l()});
@@ -218,7 +218,6 @@ template <libint2::Operator Op>
     }
 
     if (nshells1 == 0 || nshells2 == 0 || nshells3 == 0) {
-        libint2::finalize();
         return ints;
     }
 
@@ -245,11 +244,13 @@ template <libint2::Operator Op>
         output[component] = ints[component].data();
     }
 
+    const auto engine_prototype =
+        make_engine_prototype<Op>(max_nprim, max_l, 2, libint2::BraKet::xs_xx);
+
     // Parallelize over rows of the retained orbital matrix. Each thread writes to a
     // disjoint set of rows, avoiding both synchronization and per-thread matrix copies.
     auto kernel = [&](std::size_t s2_begin, std::size_t s2_end) {
-        libint2::Engine engine(Op, max_nprim, max_l, 2);
-        engine.set(libint2::BraKet::xs_xx);
+        libint2::Engine engine(engine_prototype);
         const auto& results = engine.results();
 
         for (std::size_t s2 = s2_begin; s2 < s2_end; ++s2) {
@@ -296,7 +297,6 @@ template <libint2::Operator Op>
 
     parallel_for_chunked(0, nshells2, kernel);
 
-    libint2::finalize();
     return ints;
 #endif
 }
@@ -342,7 +342,7 @@ template <libint2::Operator Op, typename Weights>
     validate_deriv_weight_shape(weights, std::array<std::size_t, 2>{nb1_slice, nb2_slice}, "W2",
                                 "compute_two_electron_2c_deriv_by_shell");
 
-    libint2::initialize();
+    ensure_libint_initialized();
 
     const auto max_nprim = std::max(basis1.max_nprim(), basis2.max_nprim());
     const auto max_l = std::max(basis1.max_l(), basis2.max_l());
@@ -363,9 +363,11 @@ template <libint2::Operator Op, typename Weights>
     // Atomic counter to assign a local gradient to each thread without overlap
     std::atomic<std::size_t> next_chunk{0};
 
+    const auto engine_prototype =
+        make_engine_prototype<Op>(max_nprim, max_l, 1, libint2::BraKet::xs_xs);
+
     auto kernel = [&](std::size_t s1_chunk_begin, std::size_t s1_chunk_end) {
-        libint2::Engine engine(Op, max_nprim, max_l, 1);
-        engine.set(libint2::BraKet::xs_xs);
+        libint2::Engine engine(engine_prototype);
         const auto& results = engine.results();
 
         const std::size_t chunk_idx = next_chunk.fetch_add(1);
@@ -412,7 +414,6 @@ template <libint2::Operator Op, typename Weights>
         }
     }
 
-    libint2::finalize();
     return grad;
 }
 

@@ -1,8 +1,17 @@
 import numpy as np
 import pytest
 
-from forte2 import CI, CISolver, GHF, MCOptimizer, RelCISolver, RHF, State, System
-from forte2.base_classes import X2CParams
+from forte2 import (
+    CI,
+    CISolver,
+    GHF,
+    MCOptimizer,
+    RelCISolver,
+    RHF,
+    State,
+    System,
+    X2CParams,
+)
 from forte2.helpers import random_unitary
 from forte2.helpers.comparisons import approx, approx_abs
 from forte2.orbitals import ci_overlap, mo_overlap

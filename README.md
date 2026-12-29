@@ -2,10 +2,14 @@
 <img src="docs/source/forte2-logo.png" alt="forte2" width="200"/>
 </h1><br>
 
-[![Build Status](https://github.com/evangelistalab/forte2/actions/workflows/build.yml/badge.svg)](https://github.com/evangelistalab/forte2/actions/workflows/build.yml)
+[![build](https://github.com/evangelistalab/forte2/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/evangelistalab/forte2/actions/workflows/build.yml?query=branch%3Amain)
+[![main-nightly](https://github.com/evangelistalab/forte2/actions/workflows/main-nightly.yml/badge.svg?event=schedule)](https://github.com/evangelistalab/forte2/actions/workflows/main-nightly.yml?query=event%3Aschedule)
+[![conda-nightly](https://github.com/evangelistalab/forte2/actions/workflows/conda.yml/badge.svg?event=schedule)](https://github.com/evangelistalab/forte2/actions/workflows/conda.yml?query=event%3Aschedule)
 [![codecov](https://codecov.io/github/evangelistalab/forte2/graph/badge.svg?token=KC1HN4DC42)](https://codecov.io/github/evangelistalab/forte2)
-[![Documentation Status](https://readthedocs.org/projects/forte2/badge/?version=latest)](http://forte2.readthedocs.io/en/latest/?badge=latest)
-[![Conda-Forge](https://anaconda.org/conda-forge/forte2/badges/version.svg)](https://anaconda.org/conda-forge/forte2)
+[![docs](https://readthedocs.org/projects/forte2/badge/?version=latest)](https://forte2.readthedocs.io/en/latest/)
+
+[![conda-forge](https://anaconda.org/conda-forge/forte2/badges/version.svg)](https://anaconda.org/conda-forge/forte2)
+[![downloads](https://anaconda.org/conda-forge/forte2/badges/downloads.svg)](https://anaconda.org/conda-forge/forte2)
 
 # Forte2
 
@@ -27,6 +31,16 @@ If your platform is supported, this is the easiest way to use Forte2. Simply run
 ```bash
 conda install -c conda-forge forte2
 ```
+
+By default, this uses OpenBLAS for numerical linear algebra routines.
+Implementations optimized for your hardware are usually faster, and you can request one when you install Forte2:
+
+```bash
+conda install -c conda-forge forte2 "libblas=*=*mkl"            # Intel MKL, Linux x86-64
+conda install -c conda-forge forte2 "libblas=*=*newaccelerate"  # Apple Accelerate, macOS 13.3 or newer
+```
+
+You can also run `conda install "libblas=*=*BLAS_VARIANT"` in an environment that already has Forte2, without reinstalling it.
 
 ### Option 2: Build from source
 

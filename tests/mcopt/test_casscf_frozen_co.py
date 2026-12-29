@@ -1,6 +1,5 @@
-from forte2 import AVAS, CISolver, MCOptimizer, RHF, State, System
+from forte2 import AVAS, CISolver, MCOptimizer, RHF, State, System, CIParams
 from forte2.helpers.comparisons import approx
-from forte2.base_classes import CIParams
 
 
 def test_casscf_frozen_co():
