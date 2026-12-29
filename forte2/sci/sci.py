@@ -172,6 +172,15 @@ class _SelectedCISingleStateSolver:
             # it holds need to be refreshed.
             self._update_sci_helper_ints()
 
+        # optionally skip pt2 by setting pt2_threshold to the variational threshold
+        do_pt2 = self.sci_params.do_pt2_every_iter
+        do_gas_pt2 = self.sci_params.do_gas_restriction_pt2
+        cycle_pt2_threshold = (
+            self.sci_params.pt2_threshold
+            if do_pt2
+            else max(self.sci_params.var_threshold, self.sci_params.pt2_threshold)
+        )
+
         self.sci_helper.set_energies(self.guess_energies)
         self.sci_helper.set_num_batches_per_thread(
             self.sci_params.num_batches_per_thread
@@ -182,17 +191,7 @@ class _SelectedCISingleStateSolver:
             self.sci_params.pt2_regularizer_strength,
         )
 
-        # optionally skip pt2 by setting pt2_threshold to the variational threshold
-        do_pt2 = self.sci_params.do_pt2_every_iter
-        do_gas_pt2 = self.sci_params.do_gas_restriction_pt2
-        cycle_pt2_threshold = (
-            self.sci_params.pt2_threshold
-            if do_pt2
-            else max(self.sci_params.var_threshold, self.sci_params.pt2_threshold)
-        )
-
-        converged = False
-        old_evals = None
+        old_energy = 0.0
         for cycle in range(self.sci_params.maxcycle):
             logger.log(f"\n{'=' * 67}", self.log_level)
             logger.log(f"Selected CI Cycle {cycle + 1}", self.log_level)
@@ -279,17 +278,6 @@ class _SelectedCISingleStateSolver:
                 logger.log(table.row(*row), self.log_level)
             logger.log(table.footer(), self.log_level)
 
-            # After the first cycle, the CI vectors are eigenvectors of the current space, so a
-            # selection that adds nothing ends the cycles without another diagonalization.
-            space_unchanged = self.sci_helper.num_new_dets_var() == 0
-            if cycle > 0 and space_unchanged:
-                logger.log(
-                    f"Selected CI converged in {cycle + 1} cycles: no determinants added.",
-                    self.log_level,
-                )
-                converged = True
-                break
-
             self.ndet = self.sci_helper.ndets()
             self.dets = self.sci_helper.dets()
             # Keep determinant guesses aligned with the current CI basis for subsequent reruns.
@@ -319,26 +307,15 @@ class _SelectedCISingleStateSolver:
             self.sci_helper.set_c(self.evecs)
             self.sci_helper.set_energies(np.ascontiguousarray(self.evals.real))
 
-            if space_unchanged:
-                logger.log(
-                    f"Selected CI converged in {cycle + 1} cycles: no determinants added.",
-                    self.log_level,
-                )
-                converged = True
-                break
-            if old_evals is not None:
-                delta_energy = np.max(np.abs(self.evals - old_evals))
-                if delta_energy < self.sci_params.e_tol:
-                    logger.log(
-                        f"Selected CI converged in {cycle + 1} cycles: largest energy "
-                        f"change {delta_energy:.3e} Eh.",
-                        self.log_level,
-                    )
-                    converged = True
-                    break
-            old_evals = self.evals.copy()
+            delta_energy = np.average(self.evals) - old_energy
+            old_energy = np.average(self.evals)
 
-        if not converged:
+            if abs(delta_energy) < self.sci_params.e_tol:
+                logger.log(
+                    f"Selected CI converged in {cycle + 1} cycles.", self.log_level
+                )
+                break
+        else:
             message = (
                 f"Selected CI did not converge in {self.sci_params.maxcycle} cycles."
             )
