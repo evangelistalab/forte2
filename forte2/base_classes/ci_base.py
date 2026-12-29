@@ -7,7 +7,7 @@ import numpy as np
 
 from .active_space_solver import ActiveSpaceSolver, RelActiveSpaceSolver
 from forte2.helpers import logger
-from forte2.lib.det import SpinorDeterminant
+from forte2.lib.det import Determinant, SpinorDeterminant
 
 
 @dataclass
@@ -374,8 +374,8 @@ class CIBase(ActiveSpaceSolver):
 
         Returns
         -------
-        top_dets : list[list[tuple[Determinant, float]]]
-            ``top_dets[i]`` contains a list of (Determinant, coefficient) tuples
+        top_dets : list[list[tuple[Determinant | SpinorDeterminant, float | complex]]]
+            ``top_dets[i]`` contains a list of (determinant, coefficient) tuples
             for the `i`-th root.
         """
         top_dets = []
@@ -546,12 +546,154 @@ class CIBase(ActiveSpaceSolver):
     ): ...
 
 
+_GuessDet = Determinant | SpinorDeterminant
+_GuessDets = list[_GuessDet] | list[list[_GuessDet] | None] | None
+
+
 @dataclass
-class RelCIBase(RelActiveSpaceSolver, CIBase):
+class DeterminantCIBase(CIBase):
+    """Initial guesses shared by full and selected CI solvers."""
+
+    _det_type: ClassVar[type] = Determinant
+    ci_vector_guess: list[list[tuple[_GuessDet, float | complex]]] | None = None
+    guess_dets: _GuessDets = None
+    pinned_guess_dets: _GuessDets = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.ci_vector_guess is not None and (
+            self.guess_dets is not None or self.pinned_guess_dets is not None
+        ):
+            raise ValueError(
+                f"{type(self).__name__}: ci_vector_guess cannot be combined with "
+                "guess_dets or pinned_guess_dets."
+            )
+        self._ci_vector_guess_per_state = self._process_ci_vector_guess()
+        self._guess_dets_per_state = self._process_guess_dets("guess_dets")
+        self._pinned_guess_dets_per_state = self._process_guess_dets(
+            "pinned_guess_dets"
+        )
+
+    def _process_ci_vector_guess(self):
+        """
+        Check ``ci_vector_guess`` and arrange it by state.
+
+        Returns one entry per state: None if there is no ``ci_vector_guess``, and
+        otherwise a list of (absolute root, {determinant: coefficient}) tuples, one for
+        each root of the state.
+        """
+        if self.ci_vector_guess is None:
+            return [None] * self.ncis
+        name = type(self).__name__
+        if not isinstance(self.ci_vector_guess, (list, tuple)):
+            raise TypeError(
+                f"{name}: ci_vector_guess must be a list with one entry per root."
+            )
+        nroots = self.sa_info.nroots_sum
+        if len(self.ci_vector_guess) != nroots:
+            raise ValueError(
+                f"{name}: ci_vector_guess has {len(self.ci_vector_guess)} entries for "
+                f"{nroots} roots. It needs exactly one guess per root."
+            )
+        per_state = [[] for _ in range(self.ncis)]
+        for root, guess in enumerate(self.ci_vector_guess):
+            if guess is None:
+                raise ValueError(
+                    f"{name}: ci_vector_guess[{root}] is None. Give a guess for every root."
+                )
+            state, _ = self.sa_info.absolute_root_map[root]
+            per_state[state].append((root, self._parse_guess(root, guess)))
+        return per_state
+
+    def _process_guess_dets(self, option):
+        """
+        Check a guess determinants option and arrange it by state.
+
+        Returns one entry per state: None, or a list of determinants.
+        """
+        value = getattr(self, option)
+        if value is None:
+            return [None] * self.ncis
+        name = type(self).__name__
+        per_state_error = TypeError(
+            f"{name}: {option} must be a list of {self._det_type.__name__} objects "
+            "or, with one entry per state, a list of such lists or None."
+        )
+        if isinstance(value, (Determinant, SpinorDeterminant, str)):
+            raise per_state_error
+        try:
+            entries = list(value)
+        except TypeError:
+            raise per_state_error from None
+        # A flat list belongs to one state. Check its determinant type below,
+        # so a wrong representation is not mistaken for a wrong state count.
+        if self.ncis == 1 and (
+            not entries or isinstance(entries[0], (Determinant, SpinorDeterminant))
+        ):
+            entries = [entries]
+        if len(entries) != self.ncis:
+            raise ValueError(
+                f"{name}: {option} has {len(entries)} entries for {self.ncis} states. "
+                "It needs one entry per state."
+            )
+        per_state = []
+        for basis in entries:
+            dets = None if basis is None else _as_det_list(basis, self._det_type)
+            if basis is not None and dets is None:
+                raise per_state_error
+            per_state.append(dets)
+        return per_state
+
+    def _parse_guess(self, root, guess):
+        """Convert the guess for ``root`` to a {determinant: coefficient} dict."""
+        name = type(self).__name__
+        wrong_type = TypeError(
+            f"{name}: ci_vector_guess[{root}] must be a list of "
+            f"({self._det_type.__name__}, coefficient) pairs."
+        )
+        if not isinstance(guess, (list, tuple)):
+            raise wrong_type
+        is_complex = np.issubdtype(self._ss_solver_cls.dtype, np.complexfloating)
+        det_coeffs = {}
+        for pair in guess:
+            if not (
+                isinstance(pair, (list, tuple))
+                and len(pair) == 2
+                and isinstance(pair[0], self._det_type)
+            ):
+                raise wrong_type
+            det, coefficient = pair
+            if det in det_coeffs:
+                raise ValueError(
+                    f"{name}: the guess for root {root} lists the determinant "
+                    f"{_det_label(det)} twice (duplicate)."
+                )
+            if not is_complex and np.imag(coefficient) != 0.0:
+                raise ValueError(
+                    f"{name}: the guess for root {root} has the imaginary coefficient "
+                    f"{coefficient}, but {name} is real."
+                )
+            det_coeffs[det] = coefficient if is_complex else float(np.real(coefficient))
+        if not any(det_coeffs.values()):
+            raise ValueError(f"{name}: the guess for root {root} is zero.")
+        return det_coeffs
+
+    def _extra_worker_kwargs(self, index, state):
+        return {
+            "ci_vector_guess": self._ci_vector_guess_per_state[index],
+            "guess_dets": self._guess_dets_per_state[index],
+            "pinned_guess_dets": self._pinned_guess_dets_per_state[index],
+        }
+
+
+@dataclass
+class RelCIBase(RelActiveSpaceSolver, DeterminantCIBase):
     """
     Two-component counterpart of :class:`CIBase`.
     """
-    # RelCI: overriden to 64, RelSelectedCI: 128
+
+    _det_type: ClassVar[type] = SpinorDeterminant
+    # RelCI overrides the 128-spinor limit with its CIStrings limit of 64.
     _max_nspinor: ClassVar[int] = SpinorDeterminant.maxnspinor
 
     def _check_active_capacity(self):
@@ -567,3 +709,19 @@ class RelCIBase(RelActiveSpaceSolver, CIBase):
             raise ValueError(
                 "RelCISolver requires a two-component system. Please use a parent method that can provide a two-component wavefunction."
             )
+
+
+def _det_label(det):
+    """The determinant string without its trailing empty orbitals."""
+    return repr(det)[:-1].rstrip("0") + ">"
+
+
+def _as_det_list(value, det_type):
+    """Return a list of determinants of the expected type, or None."""
+    if isinstance(value, (Determinant, SpinorDeterminant, str)):
+        return None
+    try:
+        dets = list(value)
+    except TypeError:
+        return None
+    return dets if all(isinstance(d, det_type) for d in dets) else None
