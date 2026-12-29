@@ -449,7 +449,9 @@ class SelectedCIParams(ParamsBase):
     maxcycle: int, optional, default=15
         The maximum number of selection cycles.
     e_tol: float, optional, default=1e-8
-        The energy convergence threshold for selected CI macroiterations.
+        Selection stops when every root's variational energy changes by less than
+        ``e_tol`` between consecutive solves, or when selection using the solved
+        CI vectors adds no determinants. The initial guess cannot establish convergence.
     var_threshold: float, optional, default=5e-4
         The threshold for including determinants in the variational space based on their contribution to the wavefunction.
     pt2_threshold: float, optional, default=1e-8

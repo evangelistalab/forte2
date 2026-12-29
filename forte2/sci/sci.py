@@ -178,7 +178,7 @@ class _SelectedCISingleStateSolver:
             self.sci_params.pt2_regularizer_strength,
         )
 
-        old_energy = 0.0
+        old_evals = None
         for cycle in range(self.sci_params.maxcycle):
             logger.log(f"\n{'=' * 67}", self.log_level)
             logger.log(f"Selected CI Cycle {cycle + 1}", self.log_level)
@@ -222,11 +222,10 @@ class _SelectedCISingleStateSolver:
             # These are the total energies of each root including the new variational and perturbative contributions
             self.e_tot = self.e_var + self.ept2_var + self.ept2_pt
 
+            added = self.sci_helper.ndets() - old_ndets
             summary = "\nSummary of selection:"
             summary += f"\n  {'Initial # of variational determinants:':<40}{old_ndets}"
-            summary += (
-                f"\n  {'Variational added:':<40}{self.sci_helper.num_new_dets_var()}"
-            )
+            summary += f"\n  {'Variational added:':<40}{added}"
             summary += (
                 f"\n  {'Total variational determinants:':<40}{self.sci_helper.ndets()}"
             )
@@ -259,6 +258,15 @@ class _SelectedCISingleStateSolver:
                 )
             logger.log(table.footer(), self.log_level)
 
+            # The first selection can use a supplied vector or one from a previous
+            # Hamiltonian. Only a selection after a solve can establish convergence.
+            if cycle > 0 and added == 0:
+                logger.log(
+                    f"Selected CI converged in {cycle + 1} cycles: no determinants added.",
+                    self.log_level,
+                )
+                break
+
             self.ndet = self.sci_helper.ndets()
             self.dets = self.sci_helper.dets()
             # Keep determinant guesses aligned with the current CI basis for subsequent reruns.
@@ -288,14 +296,16 @@ class _SelectedCISingleStateSolver:
             self.sci_helper.set_c(self.evecs)
             self.sci_helper.set_energies(np.ascontiguousarray(self.evals.real))
 
-            delta_energy = np.average(self.evals) - old_energy
-            old_energy = np.average(self.evals)
-
-            if abs(delta_energy) < self.sci_params.e_tol:
-                logger.log(
-                    f"Selected CI converged in {cycle + 1} cycles.", self.log_level
-                )
-                break
+            if old_evals is not None:
+                delta_energy = np.max(np.abs(self.evals - old_evals))
+                if delta_energy < self.sci_params.e_tol:
+                    logger.log(
+                        f"Selected CI converged in {cycle + 1} cycles: largest energy "
+                        f"change {delta_energy:.3e} Eh.",
+                        self.log_level,
+                    )
+                    break
+            old_evals = self.evals.copy()
         else:
             logger.log(
                 f"Selected CI did not converge in {self.sci_params.maxcycle} cycles.",

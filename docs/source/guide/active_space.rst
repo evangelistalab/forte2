@@ -351,6 +351,11 @@ correction accounts for the rest. Its parameters are in ``SelectedCIParams``::
 
 To optimize orbitals with selected CI as the solver, pass it to ``MCOptimizer`` instead of ``CI``.
 
+Each solve starts by selecting from the initial guess or the vectors retained from a
+previous solve. Selected CI then diagonalizes the Hamiltonian and repeats selection with
+the updated coefficients. It stops when that selection adds no determinants or when
+every root's variational energy changes by less than ``e_tol`` between consecutive solves.
+
 The guess options work as in CI, with two differences:
 
 - The guess space is also the initial determinant space. Without a ``guess_dets``, the candidates
