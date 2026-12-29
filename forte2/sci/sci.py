@@ -108,6 +108,8 @@ class _SelectedCISingleStateSolver:
         self.gas_size = [len(orbitals) for orbitals in self.mo_space.active_orbitals]
         self.gas_min = self.state.gas_min
         self.gas_max = self.state.gas_max
+        if max(len(self.gas_min), len(self.gas_max)) > self.ngas:
+            raise ValueError("More GAS occupation limits than active spaces.")
         self.eigensolver = None
         spaces = self.active_orbsym or [[0] * self.norb]
         self._orbital_irreps = [h for space in spaces for h in space]
@@ -570,7 +572,7 @@ class _SelectedCISingleStateSolver:
     def _automatic_guess_in_gas_space(self, dets):
         """Keep the automatic guess determinants that satisfy the GAS occupation limits."""
         dets = [d for d in dets if self._in_gas_space(d)]
-        if not dets:
+        if not dets and not self.pinned_guess_dets:
             raise ValueError(
                 f"No automatic guess determinant satisfies the GAS occupation limits of "
                 f"{self.state}. Give guess_dets."

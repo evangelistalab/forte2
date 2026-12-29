@@ -509,7 +509,9 @@ def test_rel_sci_pt2_split_is_independent_of_var_threshold():
                 pt2_threshold=pt2_threshold,
                 maxcycle=2,
             ),
-        )
+        ),
+        # This test needs the space after two selections, even if the energy has not converged.
+        die_if_not_converged=False,
     )(rhf)
     sci.run()
 
