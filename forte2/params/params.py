@@ -449,12 +449,13 @@ class SelectedCIParams(ParamsBase):
     maxcycle: int, optional, default=15
         The maximum number of selection cycles.
     e_tol: float, optional, default=1e-8
-        The energy convergence threshold for selected CI macroiterations.
+        The energy convergence threshold for selected CI macroiterations. The cycles stop when
+        every root's variational energy changes by less than `e_tol` between two cycles, or when
+        a cycle adds no determinants.
     var_threshold: float, optional, default=5e-4
         The threshold for including determinants in the variational space based on their contribution to the wavefunction.
     pt2_threshold: float, optional, default=1e-8
-        The threshold for including determinants in the perturbative correction based on their second-order energy contribution.
-        By default it is applied once, in the final cycle (see `pt2_every_cycle`).
+        The threshold for including determinants in the perturbative correction based on their second-order energy contribution. Must not exceed `var_threshold`.
     selection_algorithm: str, optional, default="hbci"
         The algorithm used for selecting determinants. Options are "hbci" and "hbci_ref".
     guess_occ_window: int, optional, default=2
@@ -503,11 +504,9 @@ class SelectedCIParams(ParamsBase):
         Note that the interpretation of this parameter depends on the choice of pt2_regularizer (see above).
     pt2_every_cycle: bool, optional, default=False
         Whether every selection cycle also computes the PT2 correction.
-        If False, a cycle only looks for the determinants to add: it screens connections at
-        ``max(var_threshold, pt2_threshold)``, and the PT2 correction is computed once, in the final cycle, at `pt2_threshold`.
-        The determinants selected and the final energies are the same either way, because a determinant
-        enters the variational space only through a connection above `var_threshold`.
-        If True, every cycle screens at `pt2_threshold` and reports a PT2-corrected energy, at the cost of one full PT2 sweep per cycle.
+        If False, every macroiteration only runs the variational algorithm, and the PT2 correction is only
+        computed once after the last iteration.
+        Otherwise, PT2 correction is computed and reported every macroiteration.
     """
 
     maxcycle: int = 15
@@ -538,4 +537,9 @@ class SelectedCIParams(ParamsBase):
         if self.pt2_threshold < 0:
             raise RuntimeError(
                 f"pt2_threshold cannot be negative, got {self.pt2_threshold}"
+            )
+        if self.pt2_threshold > self.var_threshold:
+            raise RuntimeError(
+                f"pt2_threshold ({self.pt2_threshold}) cannot exceed "
+                f"var_threshold ({self.var_threshold})"
             )

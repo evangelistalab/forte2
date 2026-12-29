@@ -181,19 +181,15 @@ class _SelectedCISingleStateSolver:
         var_threshold = self.sci_params.var_threshold
         pt2_threshold = self.sci_params.pt2_threshold
         pt2_every_cycle = self.sci_params.pt2_every_cycle
-        # A determinant is promoted when one of its connections exceeds var_threshold, and
-        # connections at or below the screening threshold are never generated. A cycle that only
-        # has to find the determinants to add can therefore screen at the larger of the two
-        # thresholds and still promote the determinants that a sweep at pt2_threshold would.
-        cycle_pt2_threshold = (
-            pt2_threshold if pt2_every_cycle else max(var_threshold, pt2_threshold)
-        )
+        # A determinant is promoted only through a connection above var_threshold, so a cycle that
+        # only has to find the determinants to add can screen at var_threshold.
+        cycle_pt2_threshold = pt2_threshold if pt2_every_cycle else var_threshold
         # True once a cycle has swept at pt2_threshold with the final CI coefficients
         final_sweep_done = False
         # True once a diagonalization in this run has converged
         ci_converged = False
 
-        old_energy = 0.0
+        old_evals = None
         for cycle in range(self.sci_params.maxcycle):
             logger.log(f"\n{'=' * 67}", self.log_level)
             logger.log(f"Selected CI Cycle {cycle + 1}", self.log_level)
@@ -226,7 +222,7 @@ class _SelectedCISingleStateSolver:
                     f"Unknown selection algorithm: {self.sci_params.selection_algorithm}"
                 )
 
-            num_added = self.sci_helper.ndets() - old_ndets
+            num_added = self.sci_helper.num_new_dets_var()
 
             # These are the CI energies of each root
             self.e_var = np.array(self.sci_helper.energies())
@@ -313,19 +309,24 @@ class _SelectedCISingleStateSolver:
                 or self.eigensolver.converged
             )
 
-            delta_energy = np.average(self.evals) - old_energy
-            old_energy = np.average(self.evals)
-
-            if abs(delta_energy) < self.sci_params.e_tol:
-                logger.log(
-                    f"Selected CI converged in {cycle + 1} cycles.", self.log_level
-                )
-                break
+            # fewer roots than requested while ndet < nroot, so compare only like for like
+            if old_evals is not None and old_evals.shape == self.evals.shape:
+                delta_energy = np.max(np.abs(self.evals - old_evals))
+                if delta_energy < self.sci_params.e_tol:
+                    logger.log(
+                        f"Selected CI converged in {cycle + 1} cycles: largest energy "
+                        f"change {delta_energy:.3e} Eh.",
+                        self.log_level,
+                    )
+                    break
+            old_evals = self.evals.copy()
         else:
-            logger.log(
-                f"Selected CI did not converge in {self.sci_params.maxcycle} cycles.",
-                self.log_level,
+            message = (
+                f"Selected CI did not converge in {self.sci_params.maxcycle} cycles."
             )
+            if self.die_if_not_converged:
+                raise RuntimeError(message)
+            logger.log_warning(message)
 
         # final selection to update var' and pt2 contributions with the final CI coefficients
         logger.log(f"\n{'=' * 67}", self.log_level)
@@ -344,8 +345,6 @@ class _SelectedCISingleStateSolver:
                 self.log_level,
             )
         else:
-            old_ndets = self.sci_helper.ndets()
-
             if self.sci_params.selection_algorithm.lower() == "hbci_ref":
                 self.sci_helper.select_hbci_ref(
                     var_threshold=var_threshold,
@@ -369,7 +368,7 @@ class _SelectedCISingleStateSolver:
 
             summary = "\nSummary of selection:"
             summary += (
-                f"\n  Variational added:     {self.sci_helper.ndets() - old_ndets}"
+                f"\n  Variational added:     {self.sci_helper.num_new_dets_var()}"
             )
             summary += (
                 f"\n  Perturbative included: {self.sci_helper.num_new_dets_pt2()}"

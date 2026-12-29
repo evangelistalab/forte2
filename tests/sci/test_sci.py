@@ -1051,7 +1051,8 @@ def test_sci_pt2_split_is_independent_of_var_threshold():
                 pt2_threshold=pt2_threshold,
                 maxcycle=2,
             ),
-        )
+        ),
+        die_if_not_converged=False,
     )(rhf)
     sci.run()
 
@@ -1105,7 +1106,8 @@ def test_sci_selection_is_independent_of_pt2_threshold():
                 pt2_threshold=1e-3,
                 maxcycle=2,
             ),
-        )
+        ),
+        die_if_not_converged=False,
     )(rhf)
     sci.run()
 
