@@ -5,7 +5,7 @@ import scipy as sp
 
 from forte2 import integrals
 from forte2.helpers import logger, parallel
-from forte2.helpers.matrix_functions import (
+from forte2.helpers.linalg import (
     cholesky_pd,
     invsqrt_matrix,
     print_metric_info,

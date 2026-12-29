@@ -5,7 +5,7 @@ from numpy.typing import NDArray
 
 from forte2.base_classes import Method
 from forte2.helpers import logger
-from forte2.helpers.matrix_functions import block_eigh
+from forte2.helpers.linalg import block_eigh
 from forte2.state import MOSpace
 
 from .dsrg_base import DSRGBase, DSRGHbar

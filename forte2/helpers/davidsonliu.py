@@ -5,6 +5,7 @@ import numpy as np
 from numpy.linalg import eigh, qr, norm
 
 from forte2.helpers import logger
+from forte2.helpers.linalg import block_overlap
 from forte2.helpers.table import AsciiTable
 from forte2.params import DavidsonLiuParams
 
@@ -402,11 +403,7 @@ class DavidsonLiuSolver:
         Return A^H B, summed over blocks of rows.
         Blocking helps reduce the accumulated numerical noise.
         """
-        n = self.overlap_block_rows
-        out = 0
-        for start in range(0, len(B), n):
-            out += A[start : start + n].T.conj() @ B[start : start + n]
-        return out
+        return block_overlap(A, B, self.overlap_block_rows)
 
     def _add_random_vectors(self, n):
         """Append up to n random vectors to the basis. Returns the number added."""

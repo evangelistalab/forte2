@@ -7,7 +7,7 @@ from threading import Lock
 import numpy as np
 from numpy.typing import NDArray
 
-from forte2.helpers.matrix_functions import invsqrt_matrix
+from forte2.helpers.linalg import invsqrt_matrix
 from forte2.jkbuilder import FockBuilderOTF
 
 from .dsrg_common import _DSRGHelper
