@@ -24,6 +24,8 @@ class _RelSelectedCISingleStateSolver(_SelectedCISingleStateSolver):
 
     two_component: ClassVar[bool] = True
     dtype: ClassVar[type] = complex
+    # RelSelectedCIHelper has no semistochastic correction
+    _allowed_pt2_algorithms: ClassVar[tuple] = ("deterministic",)
 
     def _make_sci_helper(self):
         return ci_helpers.RelSelectedCIHelper(
