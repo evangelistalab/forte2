@@ -11,9 +11,10 @@ from forte2.sci.sci import _SelectedCISingleStateSolver
 
 
 @pytest.mark.parametrize("algorithm", ["hbci", "hbci_ref"])
+@pytest.mark.parametrize("pt2_every_cycle", [False, True])
 @pytest.mark.parametrize("offset", [0.0, 0.3])
 @pytest.mark.parametrize("restart", [False, True], ids=["vector", "new-integrals"])
-def test_reselect_after_first_solve(algorithm, offset, restart):
+def test_reselect_after_first_solve(algorithm, pt2_every_cycle, offset, restart):
     # With an offset of 0.3 the first two-determinant energy is zero. Shifting
     # the energy origin must leave the selected space unchanged.
     h = np.array([[0.0, -0.3, 0.0], [-0.3, 0.0, 0.5], [0.0, 0.5, 1.0]])
@@ -29,6 +30,7 @@ def test_reselect_after_first_solve(algorithm, offset, restart):
             ci_algorithm="exact",
             var_threshold=0.1,
             pt2_threshold=0.0,
+            pt2_every_cycle=pt2_every_cycle,
         ),
         die_if_not_converged=True,
     )

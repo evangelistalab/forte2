@@ -338,7 +338,7 @@ Selected CI
 contribute more than ``var_threshold`` to the wavefunction, and a second-order perturbative
 correction accounts for the rest. Its parameters are in ``SelectedCIParams``::
 
-    from forte2.base_classes import SelectedCIParams
+    from forte2 import SelectedCIParams
 
     sci_solver = forte2.SelectedCISolver(
         states=forte2.State(nel=10, multiplicity=1, ms=0.0),
@@ -351,10 +351,12 @@ correction accounts for the rest. Its parameters are in ``SelectedCIParams``::
 
 To optimize orbitals with selected CI as the solver, pass it to ``MCOptimizer`` instead of ``CI``.
 
-Each solve starts by selecting from the initial guess or the vectors retained from a
-previous solve. Selected CI then diagonalizes the Hamiltonian and repeats selection with
-the updated coefficients. It stops when that selection adds no determinants or when
-every root's variational energy changes by less than ``e_tol`` between consecutive solves.
+Even if the initial guess selects no new determinants, diagonalization can change the
+coefficients enough to bring another determinant above ``var_threshold``. This also
+applies when reusing CI vectors after an orbital update. Selected CI therefore repeats
+selection with the updated coefficients. It converges when selection from converged
+CI vectors adds no determinants or when every root's variational energy changes by
+less than ``e_tol`` between consecutive diagonalizations.
 
 The guess options work as in CI, with two differences:
 
