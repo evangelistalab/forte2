@@ -449,11 +449,13 @@ class SelectedCIParams(ParamsBase):
     maxcycle: int, optional, default=15
         The maximum number of selection cycles.
     e_tol: float, optional, default=1e-8
-        The energy convergence threshold for selected CI macroiterations.
+        The energy convergence threshold for selected CI macroiterations. The cycles stop when
+        every root's variational energy changes by less than `e_tol` between two cycles, or when
+        a cycle adds no determinants.
     var_threshold: float, optional, default=5e-4
         The threshold for including determinants in the variational space based on their contribution to the wavefunction.
     pt2_threshold: float, optional, default=1e-8
-        The threshold for including determinants in the perturbative correction based on their second-order energy contribution.
+        The threshold for including determinants in the perturbative correction based on their second-order energy contribution. Must not exceed `var_threshold`.
     selection_algorithm: str, optional, default="hbci"
         The algorithm used for selecting determinants. Options are "hbci" and "hbci_ref".
     guess_occ_window: int, optional, default=2
@@ -500,6 +502,11 @@ class SelectedCIParams(ParamsBase):
     pt2_regularizer_strength: float, optional, default=0.0
         The strength of the PT2 regularization.
         Note that the interpretation of this parameter depends on the choice of pt2_regularizer (see above).
+    pt2_every_cycle: bool, optional, default=False
+        Whether every selection cycle also computes the PT2 correction.
+        If False, every macroiteration only runs the variational algorithm, and the PT2 correction is only
+        computed once after the last iteration.
+        Otherwise, PT2 correction is computed and reported every macroiteration.
     """
 
     maxcycle: int = 15
@@ -519,6 +526,7 @@ class SelectedCIParams(ParamsBase):
     energy_shift: float = None
     pt2_regularizer: Literal["none", "shift", "dsrg"] = "none"
     pt2_regularizer_strength: float = 0.0
+    pt2_every_cycle: bool = False
 
     def __post_init__(self):
         super().__post_init__()
@@ -529,4 +537,9 @@ class SelectedCIParams(ParamsBase):
         if self.pt2_threshold < 0:
             raise RuntimeError(
                 f"pt2_threshold cannot be negative, got {self.pt2_threshold}"
+            )
+        if self.pt2_threshold > self.var_threshold:
+            raise RuntimeError(
+                f"pt2_threshold ({self.pt2_threshold}) cannot exceed "
+                f"var_threshold ({self.var_threshold})"
             )
