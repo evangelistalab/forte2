@@ -65,6 +65,19 @@ def test_rel_sci_h2():
     assert abs(sci.ci_solver.E_pt2[0]) < 1e-10
 
 
+def test_rel_sci_rejects_semistochastic_pt2():
+    """The two-component helper has no semistochastic correction, so the solver refuses it."""
+    conv = _h2_ghf_upcast()
+    ci_solver = RelSelectedCISolver(
+        nel=2,
+        active_orbitals=4,
+        sci_params=SelectedCIParams(pt2_algorithm="semistochastic"),
+    )
+    sci = CI(ci_solver)(conv)
+    with pytest.raises(AssertionError, match="PT2 algorithms"):
+        sci.run()
+
+
 def test_rel_sci_pinned_only_guess():
     """Relativistic selected CI must support an initial guess built purely from
     pinned_guess_dets (test_sci_pinned_only_guess's counterpart): _initial_guess previously
