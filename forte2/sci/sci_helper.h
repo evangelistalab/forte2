@@ -414,7 +414,7 @@ class SelectedCIHelper {
     std::vector<double> v_a_;
 
     /// @brief Sorted antisymmetrized two-electron integrals for fast HBCI selection (two hole
-    /// indices)
+    /// indices), filled only for p < q, each list holding only r < s
     std::vector<std::vector<std::tuple<double, double, u_int32_t, u_int32_t>>> va_sorted_;
 
     /// @brief Sorted antisymmetrized two-electron integrals for HBCI selection (hole-particle

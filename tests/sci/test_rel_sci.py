@@ -224,7 +224,8 @@ def test_rel_sci_hf_ghf():
 
 
 @pytest.mark.parametrize("selection_algorithm", ["hbci", "hbci_ref"])
-def test_rel_sci_gas_core_hole(selection_algorithm):
+@pytest.mark.parametrize("pt2_every_cycle", [False, True])
+def test_rel_sci_gas_core_hole(selection_algorithm, pt2_every_cycle):
     """Relativistic selected CI with at most one electron in the O 1s spinors reproduces the
     relativistic GASCI core-hole roots of water (test_rel_gasci_rhf_5)."""
     xyz = """
@@ -264,6 +265,7 @@ def test_rel_sci_gas_core_hole(selection_algorithm):
                 selection_algorithm=selection_algorithm,
                 var_threshold=1e-12,
                 pt2_threshold=0.0,
+                pt2_every_cycle=pt2_every_cycle,
                 do_gas_restriction_pt2=True,
             ),
         )
@@ -510,7 +512,6 @@ def test_rel_sci_pt2_split_is_independent_of_var_threshold():
                 maxcycle=2,
             ),
         ),
-        # This test needs the space after two selections, even if the energy has not converged.
         die_if_not_converged=False,
     )(rhf)
     sci.run()
@@ -679,3 +680,58 @@ def test_rel_sci_reference_rdms_beyond_64_spinors():
     np.testing.assert_allclose(
         rdm2, rdms.compute_2rdm_2c(state, state, nspinor), atol=1e-12, rtol=0
     )
+
+
+def test_rel_sci_selection_is_independent_of_pt2_threshold():
+    """
+    A determinant enters the variational space when one of its connections exceeds
+    var_threshold, so the determinants that a sweep promotes cannot depend on a pt2_threshold
+    that is not larger than var_threshold. The solver relies on this to select at
+    var_threshold in every cycle and to compute the PT2 correction only once.
+    """
+    xyz = """
+        O 0.0000000 0.0000000 -0.0655905
+        H 0.0000000 -0.7578344 0.5203775
+        H 0.0000000  0.7578344 0.5203775
+        """
+    system = System(xyz=xyz, basis_set="6-31g", auxiliary_basis_set="cc-pVTZ-JKFIT")
+    ghf = GHF(charge=0, e_tol=1e-12)(system)
+
+    sci = CI(
+        RelSelectedCISolver(
+            nel=10,
+            active_orbitals=list(range(26)),
+            sci_params=SelectedCIParams(
+                selection_algorithm="hbci",
+                var_threshold=1e-3,
+                pt2_threshold=1e-3,
+                maxcycle=2,
+            ),
+        ),
+        die_if_not_converged=False,
+    )(ghf)
+    sci.run()
+
+    # Freeze the variational space and its coefficients,
+    # then run selection at a tighter eps_var and different eps_pt2
+    var_threshold = 2e-4
+    worker = sci.ci_solver.sub_solvers[0]
+    dets = worker.dets
+    c = worker.evecs
+    energies = np.ascontiguousarray(np.asarray(worker.evals).real)
+
+    def promoted(select, pt2_threshold):
+        helper = RelSelectedCIHelper(
+            worker.norb, dets, c, worker.ints.E, worker.ints.H, worker.ints.V, 0
+        )
+        helper.set_energies(energies)
+        getattr(helper, select)(
+            var_threshold=var_threshold, pt2_threshold=pt2_threshold
+        )
+        return set(helper.dets()) - set(dets)
+
+    for select in ("select_hbci", "select_hbci_ref"):
+        ref = promoted(select, var_threshold)
+        assert len(ref) > 0
+        for pt2_threshold in (1e-5, 1e-7):
+            assert promoted(select, pt2_threshold) == ref

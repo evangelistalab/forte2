@@ -251,7 +251,7 @@ void SelectedCIHelper::select_hbci_ref(double var_threshold, double pt2_threshol
         ept2_gas_[r] = gas;
     }
 
-    // number of new determinants added this cycle (root 0 defines the variational space)
+    // every root's map holds the same determinants
     num_new_dets_var_ = promoted.size();
     num_new_dets_pt2_ = map[0].size() - promoted.size();
 

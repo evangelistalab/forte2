@@ -384,6 +384,10 @@ state in the full active space. The estimate is reliable when the state lies in 
 spectrum. When it lies among other states of the full space, as many core-excited states do,
 some terms of the correction can be large.
 
+The optional GAS correction follows the same schedule as the regular PT2 correction.
+Selected CI computes PT2 at the end by default. Set ``pt2_every_cycle=True`` to report
+the corrections after each selection cycle.
+
 Relativistic solvers
 --------------------
 
