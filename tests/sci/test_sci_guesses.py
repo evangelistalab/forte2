@@ -185,6 +185,30 @@ def test_sci_pinned_and_duplicate_candidates(h2):
     assert guess_energy([ground, ground, excited], 2) == approx(reference)
 
 
+@pytest.mark.parametrize("limits", [{"gas_min": [0, 0]}, {"gas_max": [2, 0]}])
+def test_sci_rejects_extra_gas_limits(h2, limits):
+    solver = SelectedCISolver(
+        states=State(nel=2, multiplicity=1, ms=0.0, **limits),
+        active_orbitals=[0, 1],
+        sci_params=SelectedCIParams(guess_occ_window=1, guess_vir_window=1),
+    )
+    with pytest.raises(ValueError, match="More GAS occupation limits"):
+        CI(solver)(h2).run()
+
+
+def test_sci_empty_automatic_gas_guess_keeps_pins(h2):
+    """The only automatic candidate is the forbidden Hartree-Fock determinant."""
+    excited = Determinant("02")
+    solver = SelectedCISolver(
+        states=State(nel=2, multiplicity=1, ms=0.0, gas_max=[0]),
+        active_orbitals=[[0], [1]],
+        pinned_guess_dets=[excited],
+        sci_params=SelectedCIParams(guess_occ_window=0, guess_vir_window=0),
+    )
+    CI(solver)(h2).run()
+    assert list(solver.sub_solvers[0].dets) == [excited]
+
+
 @pytest.mark.parametrize("window", [0, 1])
 def test_sci_automatic_guess_too_small(h2, window):
     # A zero window gives only the HF determinant. The two open-shell determinants

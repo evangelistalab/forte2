@@ -476,12 +476,6 @@ class SelectedCIParams(ParamsBase):
         to override it.
     do_spin_penalty: bool, optional, default=True
         Whether to apply a spin penalty to the Hamiltonian to enforce correct spin symmetry.
-    frozen_creation: list[int], optional
-        A list of orbital indices for which creation operators are frozen (i.e., not allowed to be occupied in the selected determinants).
-        This is used to enforce certain symmetries or to exclude certain orbitals from the selection process.
-    frozen_annihilation: list[int], optional
-        A list of orbital indices for which annihilation operators are frozen (i.e., not allowed to be unoccupied in the selected determinants).
-        This is used to enforce certain symmetries or to exclude certain orbitals from the selection process.
     screening_criterion: str, optional, default="hbci"
         The criterion used to screen determinants during selection. Options are "hbci" and "ehbci".
     energy_correction: str, optional, default="pt2"
@@ -507,6 +501,9 @@ class SelectedCIParams(ParamsBase):
         If False, every macroiteration only runs the variational algorithm, and the PT2 correction is only
         computed once after the last iteration.
         Otherwise, PT2 correction is computed and reported every macroiteration.
+    do_gas_restriction_pt2: bool, optional, default=False
+        If True, report the PT2 contribution from determinants outside the state's GAS
+        occupation limits separately as ``E_gas_pt2``. It follows ``pt2_every_cycle``.
     """
 
     maxcycle: int = 15
@@ -519,14 +516,13 @@ class SelectedCIParams(ParamsBase):
     ci_algorithm: Literal["iterative", "exact"] = "iterative"
     num_batches_per_thread: int = 4
     do_spin_penalty: bool = True
-    frozen_creation: list[int] = field(default_factory=list)
-    frozen_annihilation: list[int] = field(default_factory=list)
     screening_criterion: Literal["hbci", "ehbci"] = "hbci"
     energy_correction: Literal["variational", "pt2"] = "pt2"
     energy_shift: float = None
     pt2_regularizer: Literal["none", "shift", "dsrg"] = "none"
     pt2_regularizer_strength: float = 0.0
     pt2_every_cycle: bool = False
+    do_gas_restriction_pt2: bool = False
 
     def __post_init__(self):
         super().__post_init__()

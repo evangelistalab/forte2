@@ -105,8 +105,11 @@ class _SelectedCISingleStateSolver:
         self.norb = self.mo_space.nactv
         self.ncore = self.mo_space.ncore + self.mo_space.nfrozen_core
         self.ngas = self.mo_space.ngas
+        self.gas_size = [len(orbitals) for orbitals in self.mo_space.active_orbitals]
         self.gas_min = self.state.gas_min
         self.gas_max = self.state.gas_max
+        if max(len(self.gas_min), len(self.gas_max)) > self.ngas:
+            raise ValueError("More GAS occupation limits than active spaces.")
         self.eigensolver = None
         spaces = self.active_orbsym or [[0] * self.norb]
         self._orbital_irreps = [h for space in spaces for h in space]
@@ -130,8 +133,9 @@ class _SelectedCISingleStateSolver:
             self.ints.V,
             self.log_level,
             self.sci_params.screening_criterion,
-            self.sci_params.frozen_creation,
-            self.sci_params.frozen_annihilation,
+            self.gas_size,
+            self.gas_min,
+            self.gas_max,
         )
 
     def _compute_spin2(self):
@@ -181,6 +185,7 @@ class _SelectedCISingleStateSolver:
         var_threshold = self.sci_params.var_threshold
         pt2_threshold = self.sci_params.pt2_threshold
         pt2_every_cycle = self.sci_params.pt2_every_cycle
+        do_gas_pt2 = self.sci_params.do_gas_restriction_pt2
         # A determinant is promoted only through a connection above var_threshold, so a cycle that
         # only has to find the determinants to add can screen at var_threshold.
         cycle_pt2_threshold = pt2_threshold if pt2_every_cycle else var_threshold
@@ -211,11 +216,13 @@ class _SelectedCISingleStateSolver:
                 self.sci_helper.select_hbci_ref(
                     var_threshold=var_threshold,
                     pt2_threshold=cycle_pt2_threshold,
+                    gas_pt2=pt2_every_cycle and do_gas_pt2,
                 )
             elif self.sci_params.selection_algorithm.lower() == "hbci":
                 self.sci_helper.select_hbci(
                     var_threshold=var_threshold,
                     pt2_threshold=cycle_pt2_threshold,
+                    gas_pt2=pt2_every_cycle and do_gas_pt2,
                 )
             else:
                 raise ValueError(
@@ -233,6 +240,7 @@ class _SelectedCISingleStateSolver:
                 self.ept2_var = np.array(self.sci_helper.ept2_var())
                 # These are the PT2 corrections due to the new perturbative determinants added in this cycle
                 self.ept2_pt = np.array(self.sci_helper.ept2_pt())
+                self.ept2_gas = np.array(self.sci_helper.ept2_gas())
                 # These are the total energies of each root including the new variational and perturbative contributions
                 self.e_tot = self.e_var + self.ept2_var + self.ept2_pt
 
@@ -254,6 +262,9 @@ class _SelectedCISingleStateSolver:
             if pt2_every_cycle:
                 columns.append("E (CI) + E (PT2) [Eh]")
                 formats.append("{:>20.12f}")
+                if do_gas_pt2:
+                    columns.append("E (GAS PT2) [Eh]")
+                    formats.append("{:>20.12f}")
             table = AsciiTable(columns=columns, formats=formats)
 
             logger.log(table.header(), self.log_level)
@@ -261,6 +272,8 @@ class _SelectedCISingleStateSolver:
                 row = [r, self.e_var[r], self.spin2_var[r]]
                 if pt2_every_cycle:
                     row.append(self.e_tot[r])
+                    if do_gas_pt2:
+                        row.append(self.ept2_gas[r])
                 logger.log(table.row(*row), self.log_level)
             logger.log(table.footer(), self.log_level)
 
@@ -349,11 +362,13 @@ class _SelectedCISingleStateSolver:
                 self.sci_helper.select_hbci_ref(
                     var_threshold=var_threshold,
                     pt2_threshold=pt2_threshold,
+                    gas_pt2=do_gas_pt2,
                 )
             elif self.sci_params.selection_algorithm.lower() == "hbci":
                 self.sci_helper.select_hbci(
                     var_threshold=var_threshold,
                     pt2_threshold=pt2_threshold,
+                    gas_pt2=do_gas_pt2,
                 )
             else:
                 raise ValueError(
@@ -363,6 +378,7 @@ class _SelectedCISingleStateSolver:
             self.e_var = np.array(self.sci_helper.energies())
             self.ept2_var = np.array(self.sci_helper.ept2_var())
             self.ept2_pt = np.array(self.sci_helper.ept2_pt())
+            self.ept2_gas = np.array(self.sci_helper.ept2_gas())
             self.spin2_var = np.array(self._compute_spin2())
             self.e_tot = self.e_var + self.ept2_var + self.ept2_pt
 
@@ -379,29 +395,31 @@ class _SelectedCISingleStateSolver:
             )
             logger.log(summary, self.log_level)
 
-        table = AsciiTable(
-            columns=[
-                "Root",
-                "E (var) [Eh]",
-                "S^2 (var)",
-                "E (var') [Eh]",
-                "E (var'+PT2) [Eh]",
-            ],
-            formats=["{:>4}", "{:>20.12f}", "{:>6.3f}", "{:>20.12f}", "{:>20.12f}"],
-        )
+        columns = [
+            "Root",
+            "E (var) [Eh]",
+            "S^2 (var)",
+            "E (var') [Eh]",
+            "E (var'+PT2) [Eh]",
+        ]
+        formats = ["{:>4}", "{:>20.12f}", "{:>6.3f}", "{:>20.12f}", "{:>20.12f}"]
+        if do_gas_pt2:
+            columns.append("E (GAS PT2) [Eh]")
+            formats.append("{:>20.12f}")
+        table = AsciiTable(columns=columns, formats=formats)
 
         logger.log(table.header(), self.log_level)
         for r in range(self.nroot):
-            logger.log(
-                table.row(
-                    r,
-                    self.e_var[r],
-                    self.spin2_var[r],
-                    self.e_var[r] + self.ept2_var[r],
-                    self.e_tot[r],
-                ),
-                self.log_level,
-            )
+            row = [
+                r,
+                self.e_var[r],
+                self.spin2_var[r],
+                self.e_var[r] + self.ept2_var[r],
+                self.e_tot[r],
+            ]
+            if do_gas_pt2:
+                row.append(self.ept2_gas[r])
+            logger.log(table.row(*row), self.log_level)
         logger.log(table.footer(), self.log_level)
 
         if self.do_test_rdms:
@@ -519,7 +537,7 @@ class _SelectedCISingleStateSolver:
                 d0.set_na(i, True)
             for i in range(nb_active):
                 d0.set_nb(i, True)
-            return [d0]
+            return self._automatic_guess_in_gas_space([d0])
 
         nocc = nel_active // 2 - window_occ
         if nocc < 0:
@@ -556,7 +574,33 @@ class _SelectedCISingleStateSolver:
                 [noccel],
                 [noccel],
             )
-        return ci_strings.make_determinants()
+        return self._automatic_guess_in_gas_space(ci_strings.make_determinants())
+
+    def _automatic_guess_in_gas_space(self, dets):
+        """Keep the automatic guess determinants that satisfy the GAS occupation limits."""
+        dets = [d for d in dets if self._in_gas_space(d)]
+        if not dets and not self.pinned_guess_dets:
+            raise ValueError(
+                f"No automatic guess determinant satisfies the GAS occupation limits of "
+                f"{self.state}. Give guess_dets."
+            )
+        return dets
+
+    def _in_gas_space(self, d):
+        """Whether a determinant satisfies the GAS occupation limits of the state."""
+        first = 0
+        for g, size in enumerate(self.gas_size):
+            orbitals = range(first, first + size)
+            if self.two_component:
+                n = sum(d.get(i) for i in orbitals)
+            else:
+                n = sum(d.na(i) + d.nb(i) for i in orbitals)
+            if g < len(self.gas_min) and n < self.gas_min[g]:
+                return False
+            if g < len(self.gas_max) and n > self.gas_max[g]:
+                return False
+            first += size
+        return True
 
     def _initial_determinants(self, slater_rules):
         """
@@ -721,6 +765,10 @@ class _SelectedCISingleStateSolver:
             if nb + self.ncore != self.state.nb:
                 raise ValueError(
                     f"Guess determinant {d.str(self.norb)} has {nb} beta electrons, expected {self.state.nb - self.ncore}."
+                )
+            if not self._in_gas_space(d):
+                raise ValueError(
+                    f"Guess determinant {d.str(self.norb)} violates the GAS occupation limits of {self.state}."
                 )
 
     def _compute_hdiag(self):
@@ -1127,6 +1175,9 @@ class SelectedCISolver(DeterminantCIBase):
         The PT2 correction due to the new variational determinants, computed by each sub-solver / concatenated into a single array.
     ept2_pt_[per_solver/flat] : list[NDArray] / NDArray
         The PT2 correction due to the perturbative determinants, computed by each sub-solver / concatenated into a single array.
+    ept2_gas_[per_solver/flat] : list[NDArray] / NDArray
+        The PT2 correction due to the determinants outside the GAS occupation limits, computed by each sub-solver / concatenated into a single array.
+        Zero unless ``sci_params.do_gas_restriction_pt2`` is True.
     etot_[per_solver/flat] : list[NDArray] / NDArray
         The total energy (variational + PT2) computed by each sub-solver / concatenated into a single array.
     E : NDArray
@@ -1135,6 +1186,9 @@ class SelectedCISolver(DeterminantCIBase):
         The total PT2 correction (variational + perturbative) for each CI root.
     E_tot : NDArray
         Alias for `etot_flat`, the total energies of the CI roots.
+    E_gas_pt2 : NDArray
+        Alias for `ept2_gas_flat`, the PT2 correction for lifting the GAS occupation limits of
+        each CI root. Adding it to `E_tot` estimates the energy without the limits.
     E_avg : float
         The average variational energy computed from the state-averaged CI roots.
     """
@@ -1228,15 +1282,18 @@ class SelectedCISolver(DeterminantCIBase):
         self.evar_per_solver = self.evals_per_solver
         self.ept2_var_per_solver = [s.ept2_var for s in self.sub_solvers]
         self.ept2_pt_per_solver = [s.ept2_pt for s in self.sub_solvers]
+        self.ept2_gas_per_solver = [s.ept2_gas for s in self.sub_solvers]
         self.etot_per_solver = [s.e_tot for s in self.sub_solvers]
 
         self.evar_flat = self.evals_flat
         self.ept2_var_flat = np.concatenate(self.ept2_var_per_solver)
         self.ept2_pt_flat = np.concatenate(self.ept2_pt_per_solver)
+        self.ept2_gas_flat = np.concatenate(self.ept2_gas_per_solver)
         self.etot_flat = np.concatenate(self.etot_per_solver)
 
         self.E_pt2 = self.ept2_var_flat + self.ept2_pt_flat
         self.E_tot = self.etot_flat
+        self.E_gas_pt2 = self.ept2_gas_flat
 
     _rdm_orders: ClassVar[tuple[int, ...]] = (1, 2)
     _rdm_spin_types: ClassVar[tuple[str, ...]] = ("sd", "sf")
