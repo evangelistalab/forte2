@@ -1,7 +1,7 @@
 project = "Forte2"
-copyright = "2025-2026, Evangelista Lab"
+copyright = "2025-2027, Evangelista Lab"
 author = "Evangelista Lab"
-release = "2026.12.3"
+release = "2027.1.1"
 
 extensions = [
     "autoapi.extension",
