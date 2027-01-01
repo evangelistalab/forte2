@@ -1,8 +1,7 @@
 import pytest
 
-from forte2 import CI, CISolver, ROHF, State, System
+from forte2 import CI, CISolver, ROHF, State, System, CIParams, DavidsonLiuParams
 from forte2.helpers.comparisons import approx
-from forte2.base_classes import CIParams, DavidsonLiuParams
 
 
 def test_gasci_rohf_1():

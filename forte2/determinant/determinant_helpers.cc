@@ -12,41 +12,6 @@
 
 namespace forte2 {
 
-std::pair<String, double> create_single_excitation(const String& str, size_t i, size_t a) {
-    String new_str = str;
-    double sign = new_str.destroy(i);
-    sign *= new_str.create(a);
-    return {new_str, sign};
-}
-
-std::pair<String, double> create_double_excitation(const String& str, size_t i, size_t j, size_t a,
-                                                   size_t b) {
-    String new_str = str;
-    double sign = new_str.destroy(i);
-    sign *= new_str.destroy(j);
-    sign *= new_str.create(b);
-    sign *= new_str.create(a);
-    return {new_str, sign};
-}
-
-std::pair<String, double> create_single_excitation_unchecked(const String& str, size_t i,
-                                                             size_t a) {
-    String new_str = str;
-    double sign = new_str.destroy_unchecked(i);
-    sign *= new_str.create_unchecked(a);
-    return {new_str, sign};
-}
-
-std::pair<String, double> create_double_excitation_unchecked(const String& str, size_t i, size_t j,
-                                                             size_t a, size_t b) {
-    String new_str = str;
-    double sign = new_str.destroy_unchecked(i);
-    sign *= new_str.destroy_unchecked(j);
-    sign *= new_str.create_unchecked(b);
-    sign *= new_str.create_unchecked(a);
-    return {new_str, sign};
-}
-
 std::pair<Determinant, double> create_single_a_excitation(const Determinant& det, size_t i,
                                                           size_t a) {
     Determinant new_det = det;
@@ -211,9 +176,9 @@ double spin2(const Determinant& lhs, const Determinant& rhs) {
 }
 
 namespace {
-template <typename F>
-auto make_hermitian_det_matrix(const std::vector<Determinant>& dets, F&& element) {
-    using Scalar = std::invoke_result_t<F, const Determinant&, const Determinant&>;
+template <typename Det, typename F>
+auto make_hermitian_det_matrix(const std::vector<Det>& dets, F&& element) {
+    using Scalar = std::invoke_result_t<F, const Det&, const Det&>;
     const size_t n = dets.size();
     if (n != 0 && n > std::numeric_limits<size_t>::max() / sizeof(Scalar) / n) {
         throw std::length_error("Determinant matrix is too large to allocate.");
@@ -252,21 +217,18 @@ np_matrix make_hamiltonian_matrix(const std::vector<Determinant>& dets,
     });
 }
 
-np_matrix_complex make_hamiltonian_matrix(const std::vector<Determinant>& dets,
+np_matrix_complex make_hamiltonian_matrix(const std::vector<SpinorDeterminant>& dets,
                                           const RelSlaterRules& slater_rules) {
     for (const auto& det : dets) {
-        if (det.count_beta() != 0) {
-            throw std::invalid_argument("RelSlaterRules requires determinants with an empty "
-                                        "beta string.");
-        }
         if (det.bit_set_after(slater_rules.nspinor())) {
             throw std::invalid_argument("A determinant occupies a spinor outside the range of "
                                         "the RelSlaterRules integrals.");
         }
     }
-    return make_hermitian_det_matrix(dets, [&](const Determinant& bra, const Determinant& ket) {
-        return slater_rules.slater_rules(bra, ket);
-    });
+    return make_hermitian_det_matrix(
+        dets, [&](const SpinorDeterminant& bra, const SpinorDeterminant& ket) {
+            return slater_rules.slater_rules(bra, ket);
+        });
 }
 
 std::vector<std::vector<String>> make_strings(int n, int k, size_t nirrep,

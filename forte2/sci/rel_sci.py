@@ -1,3 +1,4 @@
+import itertools
 from dataclasses import dataclass, field
 from collections import OrderedDict
 from typing import ClassVar, Literal
@@ -5,11 +6,10 @@ from typing import ClassVar, Literal
 import numpy as np
 
 from forte2.lib import det, ci_helpers
-from forte2.lib.det import Determinant
-from forte2.lib.ci_helpers import CIStrings
+from forte2.lib.det import SpinorDeterminant
 from forte2.helpers.comparisons import approx
 from forte2.base_classes import RelCIBase
-from forte2.base_classes.params import SelectedCIParams, DavidsonLiuParams
+from forte2.params import SelectedCIParams, DavidsonLiuParams
 from forte2.helpers import logger
 from forte2.jkbuilder import SpinorbitalIntegrals
 from forte2.ci.ci_utils import validate_single_state_rdm
@@ -35,8 +35,9 @@ class _RelSelectedCISingleStateSolver(_SelectedCISingleStateSolver):
             self.ints.V,
             self.log_level,
             self.sci_params.screening_criterion,
-            self.sci_params.frozen_creation,
-            self.sci_params.frozen_annihilation,
+            self.gas_size,
+            self.gas_min,
+            self.gas_max,
         )
 
     def _update_sci_helper_ints(self):
@@ -53,82 +54,46 @@ class _RelSelectedCISingleStateSolver(_SelectedCISingleStateSolver):
         Build the initial guess for the two-component (spinor) selected CI.
 
         Spin is not a good quantum number, so there is no S^2 projection, no spin penalty,
-        and no spin-complement pairing. All active electrons occupy the "alpha" string with
-        the beta string empty. Guess coefficients come from diagonalizing the complex
-        Hermitian Hamiltonian in the guess space.
+        and no spin-complement pairing. Spinor p is bit p of each determinant.
+        Without ci_vector_guess, the guess coefficients come from diagonalizing
+        the complex Hermitian Hamiltonian in the guess space.
         """
         # local object used only to build initial guess
         # exact diag uses sci_helper's slater_rules
         slater_rules = det.RelSlaterRules(
             self.norb, self.ints.E.real, self.ints.H, self.ints.V
         )
-        window_occ = self.sci_params.guess_occ_window
-        window_vir = self.sci_params.guess_vir_window
-        if (
-            len(self.sci_params.guess_dets) + len(self.sci_params.pinned_guess_dets)
-            == 0
-        ):
-            self.sci_params.guess_dets = self._generate_initial_guess_dets(
-                window_occ, window_vir
-            )
-        else:
-            self._check_guess_dets(self.sci_params.guess_dets)
-            self._check_guess_dets(self.sci_params.pinned_guess_dets)
+        initial_dets = self._initial_determinants(slater_rules)
+        logger.log(f"Number of guess determinants: {len(initial_dets)}", self.log_level)
 
-        # refine the guess determinants by determinantal energy if there are more than needed
-        if len(self.sci_params.guess_dets) > 0:
-            guess_hdiag = slater_rules.energies(self.sci_params.guess_dets)
-            nguess_dets = len(self.sci_params.guess_dets)
-            num_guess_states = min(
-                self.davidson_liu_params.guess_per_root * self.nroot, nguess_dets
-            )
-            nguess_dets = min(
-                self.davidson_liu_params.ndets_per_guess * num_guess_states,
-                nguess_dets,
-            )
-        else:
-            # no guess dets and only pinned guess dets
-            guess_hdiag = np.empty(0)
-            nguess_dets = 0
-
-        if self.sci_params.energy_shift is not None:
-            indices = np.argsort(np.abs(guess_hdiag - self.sci_params.energy_shift))[
-                :nguess_dets
-            ]
-        else:
-            indices = np.argsort(guess_hdiag)[:nguess_dets]
-
-        self.sci_params.guess_dets = [self.sci_params.guess_dets[i] for i in indices]
-        self.sci_params.guess_dets += self.sci_params.pinned_guess_dets
-        # deduplicate while preserving order (pinned dets may repeat generated ones)
-        self.sci_params.guess_dets = list(
-            OrderedDict.fromkeys(self.sci_params.guess_dets)
-        )
-        logger.log(
-            f"Number of guess determinants: {len(self.sci_params.guess_dets)}",
-            self.log_level,
-        )
-
-        ndet = len(self.sci_params.guess_dets)
+        ndet = len(initial_dets)
         Hguess = np.zeros((ndet, ndet), dtype=self.dtype)
         for i in range(ndet):
             for j in range(i + 1):
                 Hguess[i, j] = slater_rules.slater_rules(
-                    self.sci_params.guess_dets[i], self.sci_params.guess_dets[j]
+                    initial_dets[i], initial_dets[j]
                 )
                 Hguess[j, i] = np.conj(Hguess[i, j])
 
-        evals, evecs = np.linalg.eigh(Hguess)
-        if self.sci_params.energy_shift is not None:
-            argsort = np.argsort(np.abs(evals - self.sci_params.energy_shift))
-            evals = evals[argsort]
-            evecs = evecs[:, argsort]
-
-        c = evecs[:, : self.nroot].copy()
-        energies = evals[: self.nroot].copy()
+        if self.ci_vector_guess is not None:
+            c = self._ci_vector_guess_vectors(initial_dets)
+            energies = np.real(np.einsum("ir,ij,jr->r", c.conj(), Hguess, c))
+        else:
+            evals, evecs = np.linalg.eigh(Hguess)
+            if self.sci_params.energy_shift is not None:
+                argsort = np.argsort(np.abs(evals - self.sci_params.energy_shift))
+                evals = evals[argsort]
+                evecs = evecs[:, argsort]
+            self._check_guess_space_size(len(evals))
+            c = evecs[:, : self.nroot].copy()
+            energies = evals[: self.nroot].copy()
         logger.log(f"Initial guess energies: {energies}", self.log_level)
         # no states to project out (no spin penalty in the two-component case)
-        return self.sci_params.guess_dets, c, energies, []
+        return initial_dets, c, energies, []
+
+    def _complete_guess_dets(self, initial_dets):
+        # no spin complements in the spinor basis; drop the repeats, keeping the order
+        return list(OrderedDict.fromkeys(initial_dets))
 
     def _generate_initial_guess_dets(self, window_occ, window_vir):
         """Generate spinor-occupation guess determinants for two-component selected CI."""
@@ -152,10 +117,10 @@ class _RelSelectedCISingleStateSolver(_SelectedCISingleStateSolver):
                 "No guess determinants provided and guess occupation windows set to 0. "
                 "Using the aufbau determinant as the only guess."
             )
-            d0 = Determinant.zero()
+            d0 = SpinorDeterminant.zero()
             for i in range(nel_active):
-                d0.set_na(i, True)
-            return [d0]
+                d0.set(i, True)
+            return self._automatic_guess_in_gas_space([d0])
 
         # spinors are singly occupied, so the occupation window is measured in spinors
         nocc = nel_active - window_occ
@@ -177,28 +142,32 @@ class _RelSelectedCISingleStateSolver(_SelectedCISingleStateSolver):
                 "determinants."
             )
 
-        # all electrons in the alpha string (nb=0); GAS constraints come from the State
-        if nocc == 0:
-            ci_strings = CIStrings(nel_active, 0, 0, [[0] * nactv], [], [])
-        else:
-            ci_strings = CIStrings(
-                nel_active, 0, 0, [[0] * nocc, [0] * nactv], [nocc], [nocc]
-            )
-        return ci_strings.make_determinants()
+        dets = []
+        window = range(nocc, nocc + nactv)
+        for occupied in reversed(list(itertools.combinations(window, window_occ))):
+            d = SpinorDeterminant.zero()
+            for i in [*range(nocc), *occupied]:
+                d.set(i, True)
+            dets.append(d)
+        return self._automatic_guess_in_gas_space(dets)
 
     def _check_guess_dets(self, guess_dets):
         for d in guess_dets:
-            na = d.count_alpha()
-            nb = d.count_beta()
-            if nb != 0:
-                raise ValueError(
-                    f"Two-component guess determinant {d.str(self.norb)} must place all "
-                    f"electrons in the alpha (spinor) string, but has {nb} beta electrons."
+            if not isinstance(d, SpinorDeterminant):
+                raise TypeError(
+                    f"Two-component guess determinants must be SpinorDeterminant, got "
+                    f"{type(d).__name__}."
                 )
-            if na + self.ncore != self.state.nel:
+            nel = d.count()
+            if nel + self.ncore != self.state.nel:
                 raise ValueError(
-                    f"Guess determinant {d.str(self.norb)} has {na} electrons, expected "
+                    f"Guess determinant {d} has {nel} electrons, expected "
                     f"{self.state.nel - self.ncore}."
+                )
+            if not self._in_gas_space(d):
+                raise ValueError(
+                    f"Guess determinant {d.str(self.norb)} violates the GAS occupation "
+                    f"limits of {self.state}."
                 )
 
     def _test_rdms(self):
@@ -292,6 +261,30 @@ class RelSelectedCISolver(RelCIBase, SelectedCISolver):
         If True, compute and validate the RDMs against the CI energy after the calculation.
     log_level : int, optional
         The logging level for the CI solver. Defaults to ``logger.VERBOSITY_DEBUG``.
+    ci_vector_guess : list, optional
+        Initial CI vectors, exactly one per root in absolute root order, used as given
+        rather than diagonalized. Each entry is a list of ``(SpinorDeterminant, coefficient)``
+        pairs. Determinants span only the active orbitals,
+        in the same order as the output of ``get_top_determinants``, which you can pass
+        here to restart a calculation. Determinants are spinor occupations, coefficients
+        can be complex, and the guess determinants make up the initial determinant
+        space. Each guess is normalized. Selection and the Davidson-Liu solver start
+        from exactly these vectors, so the guess windows, ``guess_per_root``, and
+        ``ndets_per_guess`` don't apply. You can't combine this option with
+        ``guess_dets`` or ``pinned_guess_dets``.
+    guess_dets : list, optional
+        The candidate determinants for the initial determinant space, which is also the
+        guess space: a list of ``SpinorDeterminant`` objects if there is one state, or one
+        entry per state, each a list or None. If None, for the whole option or for one
+        state, the candidates are generated from ``sci_params.guess_occ_window`` and
+        ``sci_params.guess_vir_window``. The candidates are narrowed by determinant
+        energy, or by distance from ``sci_params.energy_shift``, to at most
+        ``ndets_per_guess * guess_per_root * nroot``. The initial vectors are the
+        ``nroot`` eigenvectors of the Hamiltonian in that space that are lowest, or
+        nearest ``sci_params.energy_shift`` if it is set.
+    pinned_guess_dets : list, optional
+        Determinants that always join the initial determinant space, without the
+        narrowing, in the same per-state format as ``guess_dets``.
     """
 
     # Selected CI is a variational truncation, not the full CI space, so unlike

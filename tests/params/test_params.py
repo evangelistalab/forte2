@@ -3,7 +3,7 @@ import itertools
 
 import pytest
 
-from forte2.base_classes.params import X2CParams
+from forte2 import X2CParams
 from forte2.data.atom_data import LIGHT_SPEED
 
 

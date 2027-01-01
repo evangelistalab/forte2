@@ -1,7 +1,6 @@
 import pytest
 
-from forte2 import CISolver, MCOptimizer, RHF, State, System
-from forte2.base_classes import DavidsonLiuParams
+from forte2 import CISolver, MCOptimizer, RHF, State, System, DavidsonLiuParams
 from forte2.helpers.comparisons import approx
 
 

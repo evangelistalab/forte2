@@ -23,8 +23,6 @@ class State:
         The system to which this state belongs. If not provided, `nel` must be specified.
     charge : int, optional, default=0
         Charge of the state. Used to calculate the number of electrons if `system` is provided. Ignored if `nel` is provided.
-    irrep : int, optional
-        Irreducible representation of the state in Cotton ordering.
     gas_min : list[int], optional, default=[]
         Minimum number of electrons in each GAS.
         If not provided, no occupation restrictions will be applied.
@@ -33,8 +31,8 @@ class State:
         beyond which no restrictions will be applied.
     gas_max : list[int], optional, default=[]
         Maximum number of electrons in each GAS. Processed similarly to `gas_min`.
-    symmetry: int, optional, default=0
-        Symmetry of the state.
+    symmetry : int, optional, default=0
+        Cotton-ordered index of the state's irrep in the system's point group.
     symmetry_label: str, optional, default=None
         Label for the symmetry of the state.
     """
@@ -138,14 +136,14 @@ class State:
     def str_short(self) -> str:
         """Return a short string representation of the state."""
         multi = f"m{self.multiplicity}.z{self.twice_ms}"
-        sym = f".h{self.irrep}"
+        sym = f".h{self.symmetry}"
         gmin = ".g" + "".join(f"_{i}" for i in self.gas_min) if self.gas_min else ""
         gmax = ".g" + "".join(f"_{i}" for i in self.gas_max) if self.gas_max else ""
         return multi + sym + gmin + gmax
 
     def __hash__(self) -> int:
         repr_str = (
-            f"{self.na}_{self.nb}_{self.multiplicity}_{self.twice_ms}_{self.irrep}"
+            f"{self.na}_{self.nb}_{self.multiplicity}_{self.twice_ms}_{self.symmetry}"
         )
         repr_str += "".join(f"_{i}" for i in self.gas_min)
         repr_str += "".join(f"_{i}" for i in self.gas_max)

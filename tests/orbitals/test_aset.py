@@ -17,8 +17,8 @@ from forte2 import (
     System,
     UHF,
     X2CParams,
+    DavidsonLiuParams,
 )
-from forte2.base_classes import DavidsonLiuParams
 from forte2.base_classes.rebuild import rebind_method_chain, rebuild_method_chain
 from forte2.dsrg import DSRG_MRPT2, RelDSRG_MRPT2
 from forte2.data.atom_data import EH_TO_WN

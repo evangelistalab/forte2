@@ -1,8 +1,7 @@
 import numpy as np
 
-from forte2 import CI, CISolver, RHF, State, System
+from forte2 import CI, CISolver, RHF, State, System, DavidsonLiuParams
 from forte2.lib import rdms, cpp_helpers
-from forte2.base_classes import DavidsonLiuParams
 from forte2.helpers.comparisons import approx
 
 

@@ -1,8 +1,7 @@
 import pytest
 
-from forte2 import CI, CISolver, ROHF, State, System
+from forte2 import CI, CISolver, ROHF, State, System, CIParams
 from forte2.helpers.comparisons import approx
-from forte2.base_classes import CIParams
 
 
 def test_rohf_ci_1():
@@ -29,7 +28,7 @@ def test_rohf_ci_1():
 
 
 def test_rohf_ci_2():
-    from forte2.base_classes import CIParams
+    from forte2 import CIParams
 
     xyz = """
     H 0.0 0.0 0.0

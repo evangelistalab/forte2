@@ -29,11 +29,26 @@ def test_invsqrt_matrix():
 def test_invsqrt_matrix_singular():
     S = np.ones((50, 50))
     Sm12, *_ = invsqrt_matrix(S, rtol=1e-10)
-    pinv = np.linalg.pinv(S)
+    # S = 50 v v^T with v = ones / sqrt(50), so S^+ = S / 50**2
+    pinv = S / 50**2
     # Sm12**2 should be the pseudo-inverse of S (S^+) in case of singular S
     assert np.allclose(pinv, Sm12 @ Sm12)
     # SS^+S = S (property of pseudo-inverse), but SS^+ is not necessarily identity
     assert np.allclose(S @ Sm12 @ Sm12 @ S, S)
+
+
+def test_invsqrt_matrix_psd_tolerance():
+    # eigh is exact for a diagonal matrix, so this is independent of the BLAS
+    evals = np.linspace(1.0, 100.0, 50)
+    # below -1e-14, but within eigh's rounding error of 50 * eps * 100
+    evals[0] = -1e-13
+    Sm12, _, info = invsqrt_matrix(np.diag(evals), rtol=1e-10)
+    assert info["n_discarded"] == 1
+    assert np.allclose(Sm12, np.diag(np.r_[0.0, evals[1:] ** -0.5]))
+
+    evals[0] = -1e-6
+    with pytest.raises(ValueError, match="positive semi-definite"):
+        invsqrt_matrix(np.diag(evals), rtol=1e-10)
 
 
 def test_canonical_orth():

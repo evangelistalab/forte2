@@ -30,6 +30,7 @@ Here is a (non-exhaustive) list of the current capabilities of Forte2:
   * Two-component CI for relativistic Hamiltonians
   * Heat-bath configuration interaction (HBCI) with support for excited states and occupation restrictions [7]_
   * Overlaps between one- or two-component CI wavefunctions that differ in orbitals, geometry, or basis set [10]_ [11]_
+  * Spin-adapted density matrix renormalization group (DMRG) through block2, with state averaging, point-group symmetry, spin-free and spin-dependent RDMs up to third order, DMRG-SCF, and checkpoints to restart from [17]_. This requires block2 (see :ref:`install-block2`).
   
 * Multi-configuration self-consistent field (MCSCF) methods
   
@@ -40,7 +41,9 @@ Here is a (non-exhaustive) list of the current capabilities of Forte2:
 * Multi-reference driven similarity renormalization group (MR-DSRG) methods
   
   * Non-relativistic DSRG-MRPT2 with reference relaxation and state-averaging [8]_
-  * Two-component relativistic DSRG-MRPT2 with reference relaxation and state-averaging [8]_
+  * Non-relativistic DSRG-MRPT3 with reference relaxation and state-averaging [12]_
+  * Two-component relativistic DSRG-MRPT2 with reference relaxation and state-averaging [13]_
+  * Non-relativistic (Q)DSRG with cumulant truncation for quantum-ready effective Hamiltonians [15]_, including λ₂-DSRG-MRPT2 [16]_
   
 * Nuclear gradients and geometry optimization (see :doc:`gradients`)
 
@@ -52,7 +55,7 @@ Here is a (non-exhaustive) list of the current capabilities of Forte2:
   
   * Zeroth order active space embedding theory (ASET(0)) [5]_
   * Intrinsic atomic orbitals (IAO) [6]_
-  * Intrinsic bond orbitals (IBO) [6]_
+  * Orbital localization: intrinsic bond orbitals (IBO) [6]_ and Pipek-Mezey orbitals with IAO, Löwdin, or Mulliken charges [14]_
   * A cube file generator for visualizing molecular orbitals
   
 
@@ -69,3 +72,9 @@ References
 .. [9] Surjuse, K. A.; Valeev, E. F. SAP-X2C: Optimally-Simple Two-Component Relativistic Hamiltonian with Size-Intensive Picture Change. J. Chem. Theory Comput. 2026, 22 (7), 3443-3452. https://doi.org/10.1021/acs.jctc.6c00032.
 .. [10] Plasser, F.; Ruckenbauer, M.; Mai, S.; Oppel, M.; Marquetand, P.; González, L. Efficient and Flexible Computation of Many-Electron Wave Function Overlaps. J. Chem. Theory Comput. 2016, 12 (3), 1207-1219. https://doi.org/10.1021/acs.jctc.5b01148.
 .. [11] Malmqvist, P. Å. Calculation of Transition Density Matrices by Nonunitary Orbital Transformations. Int. J. Quantum Chem. 1986, 30 (4), 479-494. https://doi.org/10.1002/qua.560300404.
+.. [12] Li, C.; Evangelista, F. A. Driven Similarity Renormalization Group: Third-Order Multireference Perturbation Theory. J. Chem. Phys. 2017, 146 (12), 124132. https://doi.org/10.1063/1.4979016.
+.. [13] Zhao, Z.; Evangelista, F. A. One-Step Relativistic Driven Similarity Renormalization Group Multireference Perturbation Theory. J. Chem. Theory Comput. 2026, 22 (14), 7230-7248. https://doi.org/10.1021/acs.jctc.6c00935.
+.. [14] Pipek, J.; Mezey, P. G. A Fast Intrinsic Localization Procedure Applicable for Ab Initio and Semiempirical Linear Combination of Atomic Orbital Wave Functions. J. Chem. Phys. 1989, 90 (9), 4916-4926. https://doi.org/10.1063/1.456588.
+.. [15] Huang, R.; Li, C.; Evangelista, F. A. Leveraging Small-Scale Quantum Computers with Unitarily Downfolded Hamiltonians. PRX Quantum 2023, 4 (2), 020313. https://doi.org/10.1103/PRXQuantum.4.020313.
+.. [16] Li, S.; Misiewicz, J. P.; Evangelista, F. A. Intruder-Free Cumulant-Truncated Driven Similarity Renormalization Group Second-Order Multireference Perturbation Theory. J. Chem. Phys. 2023, 159 (11), 114106. https://doi.org/10.1063/5.0159403.
+.. [17] Zhai, H.; Larsson, H. R.; Lee, S.; Cui, Z.-H.; Zhu, T.; Sun, C.; Peng, L.; Peng, R.; Liao, K.; Tölle, J.; Yang, J.; Li, S.; Chan, G. K.-L. Block2: A Comprehensive Open Source Framework to Develop and Apply State-of-the-Art DMRG Algorithms in Electronic Structure and Beyond. J. Chem. Phys. 2023, 159 (23), 234801. https://doi.org/10.1063/5.0180424.

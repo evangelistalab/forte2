@@ -29,6 +29,10 @@ def test_wrong_args():
 
 
 def test_state():
+    state = forte2.State(nel=2, multiplicity=1, ms=0.0, symmetry=3)
+    assert state.str_short() == "m1.z0.h3"
+    assert hash(state) == hash(forte2.State(nel=2, multiplicity=1, ms=0.0, symmetry=3))
+
     state = forte2.State(nel=2, multiplicity=1, ms=0.0)
     assert state.nel == 2
     assert state.multiplicity == 1

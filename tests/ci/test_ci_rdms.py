@@ -1,15 +1,15 @@
 import numpy as np
 import pytest
 
-from forte2 import System, RHF, CI, CISolver, State
-from forte2.base_classes import CIParams
+from forte2 import System, RHF, CI, CISolver, State, CIParams
 from forte2.helpers.comparisons import approx
-from forte2.lib.ci_helpers import CISigmaBuilder, CIStrings
+from forte2.lib.ci_helpers import CISigmaBuilder, CIStrings, RelCISigmaBuilder
 from forte2.lib import rdms
 from rdm_debug_utils import sparse_state_from_ci_vector
 from forte2.ci.ci_utils import (
     make_2cumulant_sf,
     make_3cumulant_sf,
+    pack_sd_rdm,
 )
 
 
@@ -81,6 +81,35 @@ def _pack_abb_3rdm(full, norb):
     ]
 
 
+def test_symmetry_blocked_rdms_against_sparse_ops():
+    norb = 6
+    lists = CIStrings(3, 3, 3, [[1, 0, 3], [0, 2, 1]], [3], [3])
+    h = np.zeros((norb, norb))
+    v = np.zeros((norb,) * 4)
+    builder = CISigmaBuilder(lists, 0.0, h, v, 0, "hz")
+    rng = np.random.default_rng(206)
+    cl, cr = rng.normal(size=(2, lists.ndet))
+    dets = lists.make_determinants()
+    left = sparse_state_from_ci_vector(dets, cl)
+    right = sparse_state_from_ci_vector(dets, cr)
+
+    expectations = (
+        (builder.ab_2rdm, rdms.compute_ab_2rdm(left, right, norb)),
+        (
+            builder.aab_3rdm,
+            _pack_aab_3rdm(rdms.compute_aab_3rdm(left, right, norb), norb),
+        ),
+        (
+            builder.abb_3rdm,
+            _pack_abb_3rdm(rdms.compute_abb_3rdm(left, right, norb), norb),
+        ),
+    )
+
+    for build, expected in expectations:
+        assert np.any(expected)
+        np.testing.assert_allclose(build(cl, cr), expected, rtol=1e-12, atol=1e-12)
+
+
 def compare_rdms(ci):
     rdm_threshold = 1e-12
 
@@ -144,6 +173,18 @@ def compare_rdms(ci):
         check(f"aab_3rdm({l},{r})", aab3, _pack_aab_3rdm(aab3_ref, norb))
         check(f"abb_3rdm({l},{r})", abb3, _pack_abb_3rdm(abb3_ref, norb))
         check(f"bbb_3rdm({l},{r})", bbb3, _pack_sss_3rdm(bbb3_ref, norb))
+
+        # The full layout, and packing the full references into the default layout
+        for order, refs in [
+            (2, (aa2_ref, ab2_ref, bb2_ref)),
+            (3, (aaa3_ref, aab3_ref, abb3_ref, bbb3_ref)),
+        ]:
+            full = ci_solver.make_rdm(l, r, order=order, spin_type="sd", packed=False)
+            packed = ci_solver.make_rdm(l, r, order=order, spin_type="sd")
+            for i, (block, ref) in enumerate(zip(full, refs)):
+                check(f"full sd {order}-RDM block {i} ({l},{r})", block, ref)
+            for i, (block, ref) in enumerate(zip(pack_sd_rdm(refs), packed)):
+                check(f"packed sd {order}-RDM block {i} ({l},{r})", block, ref)
 
     # Cumulants, checked at the same-state pairs only (no cross-state 2-/3-RDM support).
     for root in (0, 1):
@@ -347,6 +388,24 @@ def test_ci_rdms_respect_small_builder_memory_across_composite_hole_chunks():
         np.testing.assert_allclose(
             low_memory_rdm, reference_rdm, rtol=1e-12, atol=1e-12
         )
+
+
+def test_spinor_rdms_match_across_hole_chunks():
+    norb = 12
+    lists = CIStrings(8, 0, 0, [[0] * norb], [], [])
+    h = np.zeros((norb, norb), dtype=complex)
+    v = np.zeros((norb,) * 4, dtype=complex)
+    builder = RelCISigmaBuilder(lists, 0.0, h, v, 0, "hz")
+    rng = np.random.default_rng(207)
+    coeffs = rng.normal(size=(2, lists.ndet)) + 1j * rng.normal(size=(2, lists.ndet))
+    cl, cr = coeffs / np.linalg.norm(coeffs, axis=1, keepdims=True)
+
+    for build in (builder.so_2rdm, builder.so_3rdm):
+        builder.set_memory(64)
+        expected = build(cl, cr)
+        # One MiB splits the hole-string dimension into several GEMMs.
+        builder.set_memory(1)
+        np.testing.assert_allclose(build(cl, cr), expected, rtol=1e-12, atol=1e-12)
 
 
 def test_ci_builder_memory_reconfiguration_is_retry_safe():

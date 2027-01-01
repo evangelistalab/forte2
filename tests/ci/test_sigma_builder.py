@@ -38,9 +38,13 @@ def _random_complex_integrals(rng, norb, symmetric_H):
 
 @pytest.mark.parametrize("algorithm", ["kh", "hz"])
 @pytest.mark.parametrize("symmetric_H", [True, False])
-def test_real_sigma_build_against_sparse_ops(algorithm, symmetric_H):
+@pytest.mark.parametrize("with_symmetry", [False, True], ids=["C1", "C2v"])
+def test_real_sigma_build_against_sparse_ops(algorithm, symmetric_H, with_symmetry):
     norb = 6
-    lists = CIStrings(2, 2, 0, [[0] * norb], [], [])
+    if with_symmetry:
+        lists = CIStrings(2, 2, 3, [[0, 2, 1], [3, 0, 1]], [2], [2])
+    else:
+        lists = CIStrings(2, 2, 0, [[0] * norb], [], [])
     rng = np.random.default_rng(0)
     H, V = _random_real_integrals(rng, norb, symmetric_H)
     E = 0.37
@@ -76,7 +80,7 @@ def test_complex_sigma_build_against_sparse_ops(symmetric_H):
     builder.Hamiltonian(basis, sigma_fused)
 
     sparse_ham = sop.sparse_operator_hamiltonian(E, H, V)
-    dets = lists.make_determinants()
+    dets = [d.to_determinant() for d in lists.make_spinor_determinants()]
     sparse_state = sop.SparseState({det: coeff for det, coeff in zip(dets, basis)})
     sparse_sigma = sop.apply_op(sparse_ham, sparse_state)
     sigma_coeffs = [sparse_sigma[det] for det in dets]
@@ -175,6 +179,10 @@ def test_rel_sigma_one_two_electron_sum_to_hamiltonian():
     builder.sigma_two_electron(basis, sigma_2e)
 
     np.testing.assert_allclose(sigma_1e + sigma_2e, sigma_fused, rtol=1e-12, atol=1e-12)
+
+    symmetric_lists = CIStrings(3, 0, 0, [[0, 0, 0, 0, 1]], [], [])
+    with pytest.raises(RuntimeError, match="requires C1 strings"):
+        RelCISigmaBuilder(symmetric_lists, E, H, V, 0, "hz")
 
 
 def test_rel_sigma_one_electron_matches_hamiltonian_with_zero_V():

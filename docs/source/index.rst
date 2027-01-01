@@ -1,18 +1,31 @@
 Forte2: An open-source suite of quantum chemistry methods for strongly correlated electrons
 -------------------------------------------------------------------------------------------
 
-.. image:: https://github.com/evangelistalab/forte2/actions/workflows/build.yml/badge.svg
-   :target: https://github.com/evangelistalab/forte2/actions/workflows/build.yml
-   :alt: Build Status
-.. image:: https://codecov.io/github/evangelistalab/forte2/graph/badge.svg?token=KC1HN4DC42
+|build| |main-nightly| |conda-nightly| |codecov| |docs|
+
+|conda-forge| |downloads|
+
+.. |build| image:: https://github.com/evangelistalab/forte2/actions/workflows/build.yml/badge.svg?branch=main
+   :target: https://github.com/evangelistalab/forte2/actions/workflows/build.yml?query=branch%3Amain
+   :alt: build
+.. |main-nightly| image:: https://github.com/evangelistalab/forte2/actions/workflows/main-nightly.yml/badge.svg?event=schedule
+   :target: https://github.com/evangelistalab/forte2/actions/workflows/main-nightly.yml?query=event%3Aschedule
+   :alt: main-nightly
+.. |conda-nightly| image:: https://github.com/evangelistalab/forte2/actions/workflows/conda.yml/badge.svg?event=schedule
+   :target: https://github.com/evangelistalab/forte2/actions/workflows/conda.yml?query=event%3Aschedule
+   :alt: conda-nightly
+.. |codecov| image:: https://codecov.io/github/evangelistalab/forte2/graph/badge.svg?token=KC1HN4DC42
    :target: https://codecov.io/github/evangelistalab/forte2
    :alt: codecov
-.. image:: https://readthedocs.org/projects/forte2/badge/?version=latest
-   :target: http://forte2.readthedocs.io/en/latest/?badge=latest
-   :alt: Documentation Status
-.. image:: https://anaconda.org/conda-forge/forte2/badges/version.svg
+.. |docs| image:: https://readthedocs.org/projects/forte2/badge/?version=latest
+   :target: https://forte2.readthedocs.io/en/latest/
+   :alt: docs
+.. |conda-forge| image:: https://anaconda.org/conda-forge/forte2/badges/version.svg
    :target: https://anaconda.org/conda-forge/forte2
-   :alt: Conda-Forge
+   :alt: conda-forge
+.. |downloads| image:: https://anaconda.org/conda-forge/forte2/badges/downloads.svg
+   :target: https://anaconda.org/conda-forge/forte2
+   :alt: downloads
 
 .. toctree::
    :maxdepth: 1

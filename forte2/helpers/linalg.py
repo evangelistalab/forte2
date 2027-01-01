@@ -3,13 +3,13 @@ import scipy as sp
 
 from . import logger
 
-MACHEPS = 1e-14
-
 
 def _eigh_metric_kernel(S, rtol=1e-7):
     info = {}
     sevals, sevecs = np.linalg.eigh(S)
-    if np.any(sevals < -MACHEPS):
+    # eigh's rounding error is of order n * eps * max|lambda|
+    tol = len(sevals) * np.finfo(sevals.dtype).eps * np.abs(sevals).max()
+    if np.any(sevals < -tol):
         raise ValueError("The metric matrix must be positive semi-definite.")
     # zero out the eigenvalues that are negative due to numerical noise
     sevals[sevals < 0] = 0.0
@@ -324,6 +324,38 @@ def cholesky_wrapper(M, tol):
     return B
 
 
+def cholesky_pd(A):
+    """
+    Lower Cholesky factor of a positive definite matrix.
+
+    Parameters
+    ----------
+    A : NDArray
+        The Hermitian matrix to decompose.
+
+    Returns
+    -------
+    NDArray
+        The lower triangular factor L, with A = L L^H.
+
+    Raises
+    ------
+    scipy.linalg.LinAlgError
+        If A is not positive definite to working precision.
+    """
+    L = sp.linalg.cholesky(A, lower=True)
+    # Rounding perturbs each pivot by up to about n * eps * A[i, i]. A linearly
+    # dependent column leaves a pivot within that bound, of either sign, so the
+    # factorization can succeed on a singular matrix.
+    pivots = np.diag(L).real ** 2
+    bound = A.shape[0] * np.finfo(A.dtype).eps * np.diag(A).real
+    if np.any(pivots <= bound):
+        raise sp.linalg.LinAlgError(
+            "The matrix is not positive definite to working precision."
+        )
+    return L
+
+
 def block_diag_2x2(M, force_complex=True):
     """
     Return a block-diagonal matrix with two copies of `M` on the diagonal.
@@ -578,7 +610,7 @@ def compute_Am1y(A, y, ortho_rtol=None):
     """
     if ortho_rtol is None:
         try:
-            L = sp.linalg.cholesky(A, lower=True)
+            L = cholesky_pd(A)
         except sp.linalg.LinAlgError as exc:
             raise ValueError(
                 "Input matrix A is not positive definite.\n"
@@ -635,3 +667,63 @@ def split_unitary(U):
     # U = M R => R = M^+ U
     R = M.conj().T @ U
     return M, R
+
+
+def block_overlap(A, B, block_rows=16384):
+    """Compute A^H B in blocks to limit roundoff in long CI vectors."""
+    out = 0
+    for start in range(0, len(B), block_rows):
+        block = slice(start, start + block_rows)
+        out += A[block].T.conj() @ B[block]
+    return out
+
+
+def orthonormalize_vector(v, bases, discard_tol=1e-8, ortho_tol=1e-12, max_cycles=3):
+    """
+    Orthonormalize a vector against the orthonormal columns of one or more bases, by
+    classical Gram-Schmidt with reorthogonalization. Two passes normally reach working
+    precision.
+
+    Parameters
+    ----------
+    v : NDArray
+        The vector to orthonormalize. It is not modified.
+    bases : list[NDArray]
+        Matrices with orthonormal columns, of shape ``(len(v), k)``. ``k`` can be zero.
+    discard_tol : float, optional, default=1e-8
+        The norm below which the part of the normalized vector outside the bases counts
+        as linearly dependent.
+    ortho_tol : float, optional, default=1e-12
+        The largest overlap with a basis column, and deviation of the norm from 1, that
+        counts as orthonormal.
+    max_cycles : int, optional, default=3
+        The maximum number of Gram-Schmidt passes.
+
+    Returns
+    -------
+    tuple[bool, NDArray]
+        Whether the vector was orthonormalized, and the vector. The vector is
+        orthonormal to the bases only if the first element is True; it is False for a
+        zero or linearly dependent vector, or if ``max_cycles`` passes are not enough.
+    """
+    bases = [Q for Q in bases if Q.shape[1] > 0]
+    v_norm = np.sqrt(block_overlap(v, v).real)
+    if v_norm == 0.0:
+        return False, v
+    v = v / v_norm
+    # early return if nothing to orthonormalize against
+    if not bases:
+        return True, v
+
+    # multiple passes to ensure numerical stability
+    for _ in range(max_cycles):
+        for Q in bases:
+            v = v - Q @ block_overlap(Q, v)
+        v_norm = np.sqrt(block_overlap(v, v).real)
+        if v_norm < discard_tol:
+            return False, v
+        v = v / v_norm
+        max_overlap = max(np.abs(block_overlap(Q, v)).max() for Q in bases)
+        if max_overlap < ortho_tol and abs(block_overlap(v, v) - 1.0) < ortho_tol:
+            return True, v
+    return False, v
