@@ -281,13 +281,26 @@ class SelectedCIHelper {
     void H1b(std::span<double> basis, std::span<double> sigma) const;
     void H2a(std::span<double> basis, std::span<double> sigma) const;
     void H2b(std::span<double> basis, std::span<double> sigma) const;
+    /// @brief The opposite-spin part of the sigma build
+    ///
+    /// For each target alpha string, compares its determinants with those of every alpha string
+    /// one excitation away, and with its own, by the popcount of their beta strings, so that only
+    /// pairs that are actually coupled do any work. Where two large blocks would make that
+    /// quadratic scan cost more than probing, it probes from the cheaper block instead.
     void H2ab(std::span<double> basis, std::span<double> sigma) const;
 
     /// @brief Find matching determinants for the given excitation and accumulate their
     /// contributions to the sigma vector
+    /// @param basis The incoming CI coefficients
+    /// @param sigma The sigma vector
+    /// @param list ab_list_ for an alpha excitation, or ba_list_ for a beta excitation
+    /// @param i The index of the first string of the determinants updated in sigma
+    /// @param j The index of the first string of the determinants read from basis. Each is paired
+    /// with the determinant of i that has the same second string, if there is one.
+    /// @param coupling The matrix element of the excitation, including its sign
     void find_matching_dets(std::span<double> basis, std::span<double> sigma,
                             const SelectedCIStrings& list, size_t i, size_t j,
-                            double int_sign) const;
+                            double coupling) const;
 
     /// @brief Reusable working buffers for select_hbci_batch
     struct SelectHbciScratch {
@@ -473,6 +486,11 @@ class SelectedCIHelper {
     SelectedCIStrings ab_list_;
     /// @brief The largest number of determinants sharing one alpha string in ab_list_
     size_t max_block_size_ = 0;
+    /// @brief The beta string of each determinant of ab_list_, in its sorted order
+    std::vector<String> ab_sorted_beta_strings_;
+    /// @brief For each alpha string of ab_list_, the number of single beta excitations of its
+    /// determinants that land on an existing beta string: the hash probes it takes to scan them
+    std::vector<double> ab_block_probe_count_;
     /// @brief The beta and alpha strings for the determinants in the variational space
     SelectedCIStrings ba_list_;
 

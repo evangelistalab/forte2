@@ -37,7 +37,7 @@ template <typename DetT> class SelectedCIStringsImpl {
     /// @return The i-th sorted first string
     const StringT& sorted_first_string(size_t i) const { return sorted_first_string_[i]; }
 
-    /// @return The i-th sorted second string
+    /// @return The i-th unique second string, in order of first appearance in sorted_dets_
     const StringT& sorted_second_string(size_t i) const { return sorted_second_string_[i]; }
 
     /// @return The local index of a second string, if present
@@ -56,15 +56,14 @@ template <typename DetT> class SelectedCIStringsImpl {
     /// as (start, end) indices in sorted_dets_
     const std::pair<size_t, size_t> range(size_t i) const { return first_string_range_[i]; }
 
-    /// @return The index sorted second string that corresponds to the i-th determinant in
-    /// sorted_dets_
+    /// @return The index of the second string of the i-th determinant in sorted_dets_
     const size_t sorted_dets_second_string(size_t i) const { return sorted_dets_second_string_[i]; }
 
     /// @return The number of unique first strings
     size_t first_string_size() const { return sorted_first_string_.size(); }
 
     /// @return For a given first string, this maps the second string index to the determinant index
-    /// in the original ordering
+    /// in sorted_dets_
     const std::vector<ankerl::unordered_dense::map<size_t, size_t, std::hash<size_t>>>&
     second_string_to_sorted_det_index() const {
         return second_string_to_sorted_det_index_;

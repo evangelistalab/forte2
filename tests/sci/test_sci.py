@@ -1,3 +1,5 @@
+import itertools
+
 import numpy as np
 import pytest
 
@@ -13,7 +15,8 @@ from forte2 import (
 )
 from forte2.lib import rdms
 from forte2.lib.sparse_ops import SparseState
-from forte2.lib.det import Determinant
+from forte2.lib.det import Determinant, SlaterRules, make_hamiltonian_matrix
+from forte2.jkbuilder import RestrictedMOIntegrals
 from forte2.lib.ci_helpers import CIStrings, SelectedCIHelper
 from forte2.ci import CI
 from forte2.scf import RHF, ROHF
@@ -351,6 +354,56 @@ def test_sci_make_sf_1rdm():
     assert rdm1.shape == (4, 4)
     assert np.trace(rdm1) == pytest.approx(4.0, abs=1e-8)
     assert sci.E_ci[0] == approx(-2.180967812920)
+
+
+def test_sci_sigma_build_matches_dense_hamiltonian():
+    """The sigma build must equal H c on a space that takes every one of its code paths.
+
+    The opposite-spin term scans pairs of determinants between alpha-string blocks, and probes
+    them by hash instead, from whichever block is cheaper, once two blocks are large enough for the
+    scan to cost more. The same-spin terms walk two blocks together or probe the larger one. Here
+    one alpha string is paired with every beta string and one beta string with every alpha string,
+    which makes blocks large enough to be probed, and a second alpha string one excitation away is
+    paired with half the beta strings, which makes a pair of blocks probed from each side. The
+    remaining blocks are small and are scanned.
+    """
+    norb, nel = 12, 6
+    xyz = "\n".join(f"H 0.0 0.0 {1.2 * i}" for i in range(6))
+    system = System(xyz=xyz, basis_set="6-31g", auxiliary_basis_set="cc-pVTZ-JKFIT")
+    rhf = RHF(charge=0, e_tol=1e-10)(system)
+    rhf.run()
+    ints = RestrictedMOIntegrals(system, rhf.mos.C[0], orbitals=list(range(norb)))
+
+    def determinant(alpha, beta):
+        label = []
+        for p in range(norb):
+            a, b = p in alpha, p in beta
+            label.append("2" if a and b else "a" if a else "b" if b else "0")
+        return Determinant("".join(label))
+
+    strings = list(itertools.combinations(range(norb), nel))
+    reference = tuple(range(nel))
+    excited = (0, 1, 2, 3, 4, 6)
+    pairs = {(reference, beta) for beta in strings}
+    pairs |= {(alpha, reference) for alpha in strings}
+    pairs |= {(excited, beta) for beta in strings if 0 in beta}
+    small = [(0, 1, 2, 3, 5, 7), (0, 1, 2, 4, 6, 8), (1, 2, 3, 4, 5, 6)]
+    pairs |= {(alpha, beta) for alpha in small for beta in strings[1:6]}
+    dets = [determinant(alpha, beta) for alpha, beta in sorted(pairs)]
+
+    rng = np.random.default_rng(7)
+    c = rng.standard_normal(len(dets))
+    c /= np.linalg.norm(c)
+    helper = SelectedCIHelper(norb, dets, c[:, None].copy(), ints.E, ints.H, ints.V, 0)
+    sigma = np.zeros(len(dets))
+    helper.Hamiltonian(c, sigma)
+
+    hamiltonian = make_hamiltonian_matrix(
+        dets, SlaterRules(norb, ints.E, ints.H, ints.V)
+    )
+    expected = hamiltonian @ c
+    assert np.max(np.abs(expected)) > 0.1
+    assert np.max(np.abs(sigma - expected)) < 1e-11
 
 
 def test_sci_1trdm():
