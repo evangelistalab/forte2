@@ -81,9 +81,9 @@ def rebuild_method_chain(method, new_system):
         The last stage of the rebuilt chain, bound to `new_system` but not run.
     """
     stages = list_method_chain(method)
-    rebuilt = _fresh_copy(stages[0])(new_system)
+    rebuilt = fresh_copy(stages[0])(new_system)
     for stage in stages[1:]:
-        rebuilt = _fresh_copy(stage)(rebuilt)
+        rebuilt = fresh_copy(stage)(rebuilt)
     return rebuilt
 
 
@@ -180,9 +180,23 @@ def snapshot_orbitals(method):
     )
 
 
-def _fresh_copy(obj):
+def fresh_copy(obj):
     """
-    Reconstruct a method object from its initialization options.
+    Reconstruct a dataclass object from its init fields.
+
+    Fields that hold methods are reconstructed too. Other values, such as
+    parameter objects, are shared with the original. A copied method is unbound
+    and has not run.
+
+    Parameters
+    ----------
+    obj : object
+        The dataclass object to copy.
+
+    Returns
+    -------
+    object
+        The copy.
     """
     kwargs = {item.name: getattr(obj, item.name) for item in fields(obj) if item.init}
     return type(obj)(**{name: _fresh_value(v) for name, v in kwargs.items()})
@@ -190,7 +204,7 @@ def _fresh_copy(obj):
 
 def _fresh_value(value):
     if isinstance(value, Method):
-        return _fresh_copy(value)
+        return fresh_copy(value)
     if isinstance(value, (list, tuple)) and any(isinstance(v, Method) for v in value):
         return type(value)(_fresh_value(v) for v in value)
     return value

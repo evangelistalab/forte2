@@ -313,6 +313,8 @@ class CIBase(ActiveSpaceSolver):
         """
         Set the active-space integrals for every sub-solver.
 
+        A solver that has not run builds its sub-solvers first.
+
         Parameters
         ----------
         scalar : float
@@ -322,6 +324,9 @@ class CIBase(ActiveSpaceSolver):
         tei : NDArray
             Two-electron active-space integrals in the MO basis.
         """
+        if self.first_run:
+            self._startup()
+            self.first_run = False
         for ci_solver in self.sub_solvers:
             ci_solver.set_ints(scalar, oei, tei)
 

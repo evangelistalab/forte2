@@ -7,7 +7,6 @@ from forte2.dsrg.dsrg_common import ZeroTensor
 from forte2.helpers.comparisons import approx
 from forte2.symmetry.sym_utils import get_irrep_index
 
-
 MOLECULES = [
     pytest.param(
         """
@@ -64,17 +63,13 @@ def test_qdsrg_zero_flow(xyz, basis_set, method, mode):
     h2 = ints.V.copy()
     roots = ci_solver.evals_flat.copy()
 
-    dsrg = method(
-        flow_param=0.0, 
-        cumulant_approximation=mode, 
-        relax_reference="once"
-    )
+    dsrg = method(flow_param=0.0, cumulant_approximation=mode, relax_reference="once")
     dsrg(ci)
     dsrg.run()
 
-    np.testing.assert_allclose(dsrg.hbar0, scalar, rtol=0, atol=1e-12)
-    np.testing.assert_allclose(dsrg.hbar1_canon, h1, rtol=0, atol=1e-12)
-    np.testing.assert_allclose(dsrg.hbar2_canon, h2, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(dsrg.hbar.hbar0, scalar, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(dsrg.hbar.hbar1, h1, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(dsrg.hbar.hbar2, h2, rtol=0, atol=1e-12)
     np.testing.assert_allclose(dsrg.relax_eigvals, roots, rtol=0, atol=1e-12)
 
 
@@ -178,11 +173,7 @@ def test_2qdsrg_densities(xyz, basis_set, method):
     assert dsrg.cumulants["lambda2"] == approx(expected_l2)
     assert isinstance(dsrg.cumulants["lambda3"], ZeroTensor)
 
-    g2 = (
-        l2
-        + np.einsum("pr,qs->pqrs", g1, g1)
-        - 0.5 * np.einsum("ps,qr->pqrs", g1, g1)
-    )
+    g2 = l2 + np.einsum("pr,qs->pqrs", g1, g1) - 0.5 * np.einsum("ps,qr->pqrs", g1, g1)
     ints = ci_solver.sub_solvers[0].ints
     expected_energy = ints.E + np.sum(ints.H * g1) + 0.5 * np.sum(ints.V * g2)
     assert dsrg.ints["E"] == approx(expected_energy)
@@ -224,9 +215,7 @@ def test_2p_qdsrg_densities(xyz, basis_set, method):
 
     U = dsrg.Uactv
     ci_g2 = ci.make_average_rdm(2)
-    expected_g2 = np.einsum(
-        "ip,jq,ijkl,kr,ls->pqrs", U, U, ci_g2, U, U, optimize=True
-    )
+    expected_g2 = np.einsum("ip,jq,ijkl,kr,ls->pqrs", U, U, ci_g2, U, U, optimize=True)
     assert g2 == approx(expected_g2)
 
 

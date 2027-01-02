@@ -22,7 +22,7 @@ from forte2.helpers import (
 )
 from forte2.x2c import X2CHelper
 from forte2.params import X2CParams
-from forte2.jkbuilder import FockBuilder, FockBuilderOTF
+from forte2.jkbuilder import FockBuilder, FockBuilderOTF, FockBuilderScreened
 from .build_basis import build_basis, build_basis_from_dict
 from forte2.symmetry.symmetry_basis import SymmetryBasis
 from .geom_utils import (
@@ -79,6 +79,11 @@ class System:
         If None, the the in-core Fock builder algorithm will be used with no special memory limit.
     integral_backend : str, optional, default="auto"
         The integral backend to use. Options are "auto", "libint2", and "libcint".
+    df_screening_tol : float | None, optional, default=None
+        If set, store the three-center integrals of significant pairs of basis functions only.
+        A pair of shells is kept if any of its products has sqrt((mn|mn)) of at least this value (1e-6 is a good choice).
+        This saves memory and time for molecules with more than about ten heavy atoms.
+        Requires an auxiliary basis, and excludes `jk_mem_thres_mb`.
 
     Attributes
     ----------
@@ -140,6 +145,7 @@ class System:
     use_gaussian_charges: bool = False
     jk_mem_thres_mb: float | None = None
     integral_backend: Literal["auto", "libint2", "libcint"] = "auto"
+    df_screening_tol: float | None = None
 
     ### Non-init attributes
     atoms: list[list[float, list[float, float, float]]] = field(
@@ -191,6 +197,7 @@ class System:
             self._init_basis()
         self._init_gaussian_charges()
         self.nuclear_repulsion = integrals.nuclear_repulsion(self)
+        self._hcore_nr = None
         self._init_x2c()
         _S = integrals.overlap(self)
         self.Xorth, _, info = canonical_orth(_S, self.overlap_ortho_rtol)
@@ -402,6 +409,12 @@ class System:
             self.two_component = True
 
     def _init_fock_builder(self):
+        if self.df_screening_tol is not None:
+            if self.jk_mem_thres_mb is not None:
+                raise ValueError(
+                    "df_screening_tol and jk_mem_thres_mb cannot be used together."
+                )
+            return FockBuilderScreened(self, self.df_screening_tol)
         if self.jk_mem_thres_mb is not None and self.cholesky_tei:
             raise ValueError("If cholesky_tei is True, jk_mem_thres_mb must be None.")
         if self.jk_mem_thres_mb is not None and self.auxiliary_basis is None:
@@ -461,9 +474,10 @@ class System:
         if self.x2c.x2c_type is not None:
             H = self.x2c_helper.hcore_x2c()
         else:
-            T = integrals.kinetic(self)
-            V = integrals.nuclear(self)
-            H = T + V
+            # computed once per geometry, and copied because the caller may change it
+            if self._hcore_nr is None:
+                self._hcore_nr = integrals.kinetic(self) + integrals.nuclear(self)
+            H = self._hcore_nr.copy()
         if self.x2c.x2c_type != "so" and self.two_component:
             H = block_diag_2x2(H)
         return H

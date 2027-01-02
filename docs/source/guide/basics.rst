@@ -106,3 +106,24 @@ The effective count is printed at ``import forte2``.
 If the environment variable ``FORTE_NUM_THREADS_OVERRIDE`` is set, Forte2 uses that count.
 Otherwise, it uses the smallest of the logical CPU count, the CPU affinity mask, and ``OMP_NUM_THREADS``, ``OMP_THREAD_LIMIT``, and ``SLURM_CPUS_PER_TASK`` where they are set.
 The logical CPU count includes hyperthreads.
+
+``LNO_DSRG_MRPT3`` solves as many clusters at the same time as this count, which needs the optional package ``threadpoolctl`` and a BLAS library that it supports, such as OpenBLAS or MKL, but not Accelerate.
+Each running cluster holds its own integrals and amplitudes, so lower the count if memory is short.
+SCF and CASSCF with ``df_screening_tol`` (see below) also run faster with ``threadpoolctl``.
+
+Large molecules
+---------------
+
+By default, Forte2 keeps the density-fitted three-center integrals of all pairs of basis functions in memory.
+Two options of ``System`` need less memory:
+
+- ``df_screening_tol=1e-6`` stores only the pairs of basis functions that overlap enough to matter.
+  It takes a small fraction of the memory for extended molecules, and little changes for small ones.
+  The energy of a molecule with six carbon atoms changes by about 2 microhartree, and a smaller tolerance reduces that further.
+- ``jk_mem_thres_mb`` sets a memory limit in MB. Above it, the integrals are recomputed whenever they are needed, which is slower.
+
+With ``df_screening_tol``, ``LNO_DSRG_MRPT3(fitting_cutoff=0.1)`` also fits the integrals of each cluster with the auxiliary functions of nearby atoms only.
+It also computes the DSRG-MRPT2 energy in domains around each localized core orbital when the domains are much smaller than the molecule.
+This is faster for extended molecules, such as chains of more than about 20 carbon atoms, and changes the energy by about 3 microhartree per carbon atom.
+Geometry optimizations and finite differences make this choice once.
+Set ``local_pt2=False`` to turn it off, for example to compare energies along a reaction path on which the domains could change.
