@@ -61,6 +61,26 @@ To run the whole chain, call ``run`` on its last method::
 
 To use a relativistic Hamiltonian, see :doc:`relativistic`.
 
+Davidson–Liu convergence
+------------------------
+
+For iterative CI, pass the tolerances to the solver::
+
+    params = forte2.DavidsonLiuParams(e_tol=1e-12, r_tol=1e-8)
+    ci_solver = forte2.CISolver(states=singlet, nroots=2, davidson_liu_params=params)
+
+Each root must meet both the energy-change tolerance ``e_tol`` and the absolute
+residual tolerance ``r_tol``. Once the basis spans the entire allowed space,
+only the residual test is needed. Forte2 reapplies the Hamiltonian to the
+candidate eigenvectors to check :math:`\|P H v_i - E_i v_i\|_2`, where
+:math:`P` projects out any excluded directions and is the identity otherwise.
+A large constant energy offset can make a very small absolute tolerance
+unattainable in double precision.
+
+When using ``DavidsonLiuSolver`` directly, check ``solver.converged`` after
+``values, vectors = solver.solve()``. A subsequent solve reuses the previous
+roots as guesses and leaves the returned arrays unchanged.
+
 Orbital localization
 --------------------
 
